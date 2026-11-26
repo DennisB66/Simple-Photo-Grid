@@ -24,7 +24,7 @@ import requests
 import meural
 import updater
 
-APP_VERSION = "0.3"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.4"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -290,7 +290,15 @@ def meural_switch():
 def inject_globals():
     return {"csrf_token": csrf_token, "is_admin": is_admin(),
             "site_title": app.config["SITE_TITLE"],
-            "meural_on": is_admin() and meural_enabled()}
+            "meural_on": is_admin() and meural_enabled(), "theme": site_theme()}
+
+
+THEMES = ("auto", "light", "dark")
+
+
+def site_theme():
+    value = get_setting("theme")
+    return value if value in THEMES else "auto"
 
 
 def is_local_request():
@@ -669,7 +677,22 @@ def settings_update():
 @app.route("/admin/settings")
 @login_required
 def admin_settings():
-    return redirect(url_for("settings_meural"))
+    return redirect(url_for("settings_appearance"))
+
+
+@app.route("/admin/settings/appearance", methods=["GET", "POST"])
+@login_required
+def settings_appearance():
+    if request.method == "POST":
+        theme = request.form.get("theme")
+        if theme not in THEMES:
+            abort(400)
+        set_setting("theme", theme)
+        flash({"auto": "The site now follows each visitor's light or dark setting.",
+               "light": "The site now always uses the light theme.",
+               "dark": "The site now always uses the dark theme."}[theme], "ok")
+        return redirect(url_for("settings_appearance"))
+    return render_template("settings_appearance.html")
 
 
 @app.route("/admin/settings/meural", methods=["GET", "POST"])

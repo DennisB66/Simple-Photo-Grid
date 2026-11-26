@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Appearance · Settings · {{ site_title }}{% endblock %}
+{% block content %}
+  {% include "_settings_tabs.html" %}
+  <section class="card settings">
+    <h1>Appearance</h1>
+    <form method="post" action="{{ url_for('settings_appearance') }}">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <fieldset class="theme-choices">
+        <legend><strong>Theme</strong> <small class="muted">· applies to the whole site, for every visitor</small></legend>
+        {% for value, label, help in [
+             ('auto', 'Automatic', "Light or dark, following each visitor's device setting."),
+             ('light', 'Light', 'Always light.'),
+             ('dark', 'Dark', 'Always dark. Photos often look best on a dark background.')] %}
+          <label class="switch-row">
+            <input type="radio" name="theme" value="{{ value }}" {{ 'checked' if theme == value }}>
+            <span><strong>{{ label }}</strong><br><small class="muted">{{ help }}</small></span>
+          </label>
+        {% endfor %}
+      </fieldset>
+      <div class="actions"><button>Save settings</button></div>
+    </form>
+  </section>
+{% endblock %}

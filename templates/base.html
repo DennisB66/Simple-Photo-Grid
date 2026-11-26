@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en"{% if theme in ("light", "dark") %} data-theme="{{ theme }}"{% endif %}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -17,8 +17,9 @@
         <a href="{{ url_for('admin') }}" {% if request.endpoint == 'admin' %}class="active"{% endif %}>Manage</a>
         {% if meural_on %}<a href="{{ url_for('admin_meural') }}" {% if request.endpoint == 'admin_meural' %}class="active"{% endif %}>Meural</a>{% endif %}
         <details class="menu">
-          <summary {% if request.endpoint in ('settings_meural', 'settings_storage', 'settings_update_page') %}class="active"{% endif %}>Settings</summary>
+          <summary {% if request.endpoint in ('settings_appearance', 'settings_meural', 'settings_storage', 'settings_update_page') %}class="active"{% endif %}>Settings</summary>
           <div class="menu-items">
+            <a href="{{ url_for('settings_appearance') }}" {% if request.endpoint == 'settings_appearance' %}class="active"{% endif %}>Appearance</a>
             <a href="{{ url_for('settings_meural') }}" {% if request.endpoint == 'settings_meural' %}class="active"{% endif %}>Meural</a>
             <a href="{{ url_for('settings_storage') }}" {% if request.endpoint == 'settings_storage' %}class="active"{% endif %}>Storage</a>
             <a href="{{ url_for('settings_update_page') }}" {% if request.endpoint == 'settings_update_page' %}class="active"{% endif %}>Software update</a>

@@ -1,11 +1,20 @@
+/* theme: Settings -> Appearance sets data-theme="light"/"dark" on <html>; without it the device decides */
 :root {
   --bg: #fafaf9; --fg: #1c1b1a; --muted: #77736e; --card: #fff; --line: #e7e5e2;
   --accent: #2f6fde; --danger: #c2392f; --ok: #2b8a4b;
-  color-scheme: light dark;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --bg: #131313; --fg: #ecebe9; --muted: #9a958f; --card: #1d1c1b; --line: #2e2c2a;
+  --accent: #6b9cf0; --danger: #e5675c; --ok: #5cbf7c;
+  color-scheme: dark;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #131313; --fg: #ecebe9; --muted: #9a958f; --card: #1d1c1b; --line: #2e2c2a;
-          --accent: #6b9cf0; --danger: #e5675c; --ok: #5cbf7c; }
+  :root:not([data-theme]) {
+    --bg: #131313; --fg: #ecebe9; --muted: #9a958f; --card: #1d1c1b; --line: #2e2c2a;
+    --accent: #6b9cf0; --danger: #e5675c; --ok: #5cbf7c;
+    color-scheme: dark;
+  }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg);
@@ -181,3 +190,5 @@ table.storage { border-collapse: collapse; margin: .5rem 0 1rem; }
 table.storage th { text-align: left; font-weight: 600; padding: .3rem 1rem .3rem 0; vertical-align: top; white-space: nowrap; }
 table.storage td { padding: .3rem 0; word-break: break-all; }
 .steps pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: .5rem .75rem; overflow-x: auto; }
+.theme-choices { border: 0; padding: 0; margin: .75rem 0; }
+.theme-choices label.switch-row { margin: .6rem 0; }
