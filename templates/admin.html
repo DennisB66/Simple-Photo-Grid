@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}Manage · {{ site_title }}{% endblock %}
+{% block content %}
+  {% set here = url_for('admin', album=album.id) if album else url_for('admin') %}
+  <section class="card" id="albums">
+    <div class="album-bar">
+      {% for a in albums %}
+        <a href="{{ url_for('admin', album=a.id) }}"
+           class="chip {{ 'active' if album and album.id == a.id }}">{{ a.title }} <small>{{ a.photo_count }}</small></a>
+      {% endfor %}
+      <form method="post" action="{{ url_for('create_album') }}" class="new-album">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="next" value="{{ here }}">
+        <input name="title" placeholder="New album name" maxlength="200" required>
+        <button class="secondary">+ Create album</button>
+      </form>
+    </div>
+
+    {% if album %}
+      <form method="post" action="{{ url_for('update_album', album_id=album.id) }}" class="album-edit">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <label>Album name <input name="title" value="{{ album.title }}" maxlength="200" required></label>
+        <label>Description <textarea name="description" rows="2" maxlength="2000">{{ album.description }}</textarea></label>
+        <div class="actions">
+          <button name="action" value="save">Save album</button>
+          <a class="button secondary-link" href="{{ url_for('album_page', album_id=album.id) }}">View album page</a>
+          <a class="button secondary-link" href="{{ url_for('admin_meural') }}#album-{{ album.id }}">Meural…</a>
+          {% if album.photo_count %}
+            <button class="danger" disabled title="Move or delete its photos first">Delete album</button>
+          {% else %}
+            <button name="action" value="delete" class="danger"
+                    onclick="return confirm('Delete this empty album?')">Delete album</button>
+          {% endif %}
+        </div>
+        <small class="muted">
+          {% if album.photo_count %}Only empty albums can be deleted. {% endif %}
+          {% if album.published_count %}Public: {{ album.published_count }} of {{ album.photo_count }} photos are published.
+          {% else %}Not public yet. An album appears on the site once at least one of its photos is published.{% endif %}
+        </small>
+      </form>
+    {% endif %}
+  </section>
+
+  {% if not album %}
+  <section class="card">
+    <h1>Create your first album</h1>
+    <p>Photos are managed per album: every photo is in exactly one album. Create an album above, then upload into it.</p>
+  </section>
+  {% else %}
+  <section class="card">
+    <h1>Upload photos to “{{ album.title }}”</h1>
+    <form id="upload-form" method="post" action="{{ url_for('upload') }}" enctype="multipart/form-data">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="album_id" value="{{ album.id }}">
+      <label class="dropzone" id="dropzone">
+        <input type="file" name="photos" accept="image/jpeg,image/png,image/gif,image/webp" multiple>
+        <span>Drop photos here or <u>browse</u></span>
+        <small>JPEG, PNG, GIF or WebP</small>
+      </label>
+      <label class="check"><input type="checkbox" name="publish" value="1"> Publish immediately</label>
+      <ul id="upload-list" class="upload-list"></ul>
+      <button id="upload-btn">Upload</button>
+    </form>
+  </section>
+
+  <section>
+    <h2>{{ album.title }}
+      <small>({{ photos|length }} total, {{ photos|selectattr('published')|list|length }} published)</small></h2>
+    {% if not photos %}<p class="muted">No photos in this album yet. Upload above, or move photos here from another album.</p>{% endif %}
+    <ul class="admin-list">
+      {% for p in photos %}
+        <li id="photo-{{ p.id }}" class="{{ 'is-published' if p.published else 'is-draft' }}">
+          <a href="{{ url_for('photo_page', photo_id=p.id) }}" class="thumb">
+            <img src="{{ url_for('image', kind='thumb', name=p.filename) }}" alt="" loading="lazy">
+            <span class="badge">{{ 'Published' if p.published else 'Draft' }}</span>
+            {% if album and album.cover_photo_id == p.id %}<span class="badge cover">Cover</span>{% endif %}
+          </a>
+          <form method="post" action="{{ url_for('update_photo', photo_id=p.id) }}">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="next" value="{{ here }}">
+            <input name="title" value="{{ p.title }}" placeholder="Title" maxlength="200">
+            <textarea name="caption" rows="2" placeholder="Caption" maxlength="2000">{{ p.caption }}</textarea>
+            {% if albums|length > 1 %}
+              <div class="move-to">
+                <select name="move_to" aria-label="Move to album">
+                  {% for a in albums if a.id != album.id %}<option value="{{ a.id }}">{{ a.title }}</option>{% endfor %}
+                </select>
+                <button name="action" value="move" class="secondary">Move to album</button>
+              </div>
+            {% endif %}
+            <div class="actions">
+              <button name="action" value="save" class="secondary">Save</button>
+              {% if p.published %}
+                <button name="action" value="unpublish" class="secondary">Unpublish</button>
+              {% else %}
+                <button name="action" value="publish">Publish</button>
+              {% endif %}
+              {% if album.cover_photo_id != p.id %}
+                <input type="hidden" name="album_id" value="{{ album.id }}">
+                <button name="action" value="cover" class="secondary">Make cover</button>
+              {% endif %}
+              <button name="action" value="delete" class="danger"
+                      onclick="return confirm('Delete this photo permanently?')">Delete</button>
+            </div>
+            <small class="muted">{{ p.width }}×{{ p.height }} · uploaded {{ p.created_at[:10] }}</small>
+          </form>
+        </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='admin.js') }}"></script>{% endblock %}

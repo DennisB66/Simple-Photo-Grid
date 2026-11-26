@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Setup · {{ site_title }}{% endblock %}
+{% block content %}
+  <form method="post" class="card narrow">
+    <h1>Welcome</h1>
+    <p>Choose an admin password. You'll use it to upload and publish photos.</p>
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <label>Password <input type="password" name="password" minlength="8" autofocus required></label>
+    <label>Confirm <input type="password" name="confirm" minlength="8" required></label>
+    <button>Save password</button>
+  </form>
+{% endblock %}

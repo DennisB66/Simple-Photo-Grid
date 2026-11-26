@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Albums · {{ site_title }}{% endblock %}
+{% block content %}
+  {% if albums %}
+    <ul class="album-grid">
+      {% for a in albums %}
+        <li>
+          <a href="{{ url_for('album_page', album_id=a.id) }}">
+            <div class="cover">
+              {% if a.cover_filename %}
+                <img src="{{ url_for('image', kind='thumb', name=a.cover_filename) }}" alt="" loading="lazy">
+              {% endif %}
+            </div>
+            <strong>{{ a.title }}</strong>
+            <span class="muted">
+              {% if is_admin %}{{ a.published_count or 0 }} of {{ a.photo_count }} published
+              {% else %}{{ a.published_count }} photo{{ '' if a.published_count == 1 else 's' }}{% endif %}
+            </span>
+          </a>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <div class="empty">
+      <p>No albums yet.</p>
+      {% if is_admin %}<p><a class="button" href="{{ url_for('admin') }}#albums">Create one</a></p>{% endif %}
+    </div>
+  {% endif %}
+{% endblock %}

@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}{% if album %}{{ album.title }} · {% endif %}{{ site_title }}{% endblock %}
+{% block content %}
+  {% if album %}
+    <header class="page-head">
+      <p class="crumb"><a href="{{ url_for('albums') }}">Albums</a></p>
+      <h1>{{ album.title }}</h1>
+      {% if album.description %}<p class="description">{{ album.description }}</p>{% endif %}
+      <p class="muted">{{ photos|length }} photo{{ '' if photos|length == 1 else 's' }}
+        {% if is_admin %} · <a href="{{ url_for('admin', album=album.id) }}">Manage this album</a>{% endif %}</p>
+    </header>
+  {% endif %}
+
+  {% if photos %}
+    <ul class="grid">
+      {% for p in photos %}
+        <li class="{{ '' if p.published else 'draft' }}">
+          <a href="{{ url_for('photo_page', photo_id=p.id) }}"
+             data-full="{{ url_for('image', kind='full', name=p.filename) }}"
+             data-title="{{ p.title }}" data-caption="{{ p.caption }}">
+            <img src="{{ url_for('image', kind='thumb', name=p.filename) }}"
+                 alt="{{ p.title or 'Photo' }}" loading="lazy">
+          </a>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <div class="empty">
+      <p>{{ 'This album is empty.' if album else 'No photos published yet.' }}</p>
+      {% if is_admin %}<p><a class="button" href="{{ url_for('admin', album=album.id) if album else url_for('admin') }}">Upload some</a></p>{% endif %}
+    </div>
+  {% endif %}
+
+  <div class="lightbox" id="lightbox" hidden>
+    <button class="lb-close" aria-label="Close">&times;</button>
+    <button class="lb-prev" aria-label="Previous">&#8249;</button>
+    <figure>
+      <img alt="">
+      <figcaption><strong></strong><span></span></figcaption>
+    </figure>
+    <button class="lb-next" aria-label="Next">&#8250;</button>
+  </div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='lightbox.js') }}"></script>{% endblock %}

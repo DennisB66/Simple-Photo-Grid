@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}{{ photo.title or 'Photo' }} · {{ site_title }}{% endblock %}
+{% block head %}
+  <meta property="og:title" content="{{ photo.title or site_title }}">
+  <meta property="og:image" content="{{ url_for('image', kind='full', name=photo.filename, _external=True) }}">
+{% endblock %}
+{% block content %}
+  <article class="single">
+    {% if not photo.published %}<p class="flash error">Draft — only you can see this.</p>{% endif %}
+    <a href="{{ url_for('album_page', album_id=in_albums[0].id) if in_albums|length == 1 else url_for('index') }}"
+       class="back-to-list" title="Back to the list">
+      <img src="{{ url_for('image', kind='full', name=photo.filename) }}" alt="{{ photo.title or 'Photo' }}">
+    </a>
+    {% if photo.title %}<h1>{{ photo.title }}</h1>{% endif %}
+    {% if photo.caption %}<p class="caption">{{ photo.caption }}</p>{% endif %}
+    {% if in_albums %}
+      <p class="album-tags">In:
+        {% for a in in_albums %}<a href="{{ url_for('album_page', album_id=a.id) }}">{{ a.title }}</a>{% endfor %}
+      </p>
+    {% endif %}
+    <nav class="pager">
+      {% if prev_p %}<a href="{{ url_for('photo_page', photo_id=prev_p.id) }}">&larr; Newer</a>{% else %}<span></span>{% endif %}
+      <a href="{{ url_for('index') }}">All photos</a>
+      {% if next_p %}<a href="{{ url_for('photo_page', photo_id=next_p.id) }}">Older &rarr;</a>{% else %}<span></span>{% endif %}
+    </nav>
+  </article>
+{% endblock %}

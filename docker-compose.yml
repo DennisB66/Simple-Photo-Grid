@@ -1,0 +1,19 @@
+# Run with:  docker compose up -d --build
+# On a Synology NAS: Container Manager -> Project -> Create -> this folder.
+services:
+  photo-grid:
+    build: .
+    image: photo-grid:latest
+    container_name: photo-grid
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data   # photos, database and keys stay on the host; back this up
+    environment:
+      PHOTO_GRID_TITLE: "Photo Grid"
+      # Set to 1 when the site is served through a reverse proxy (e.g. DSM's) on HTTPS.
+      PHOTO_GRID_BEHIND_PROXY: "0"
+      # Needed only for a fresh install without a copied data/ folder: inside Docker
+      # the first-time setup page can't be used, so set the admin password here.
+      # PHOTO_GRID_PASSWORD: "choose-a-long-password"
