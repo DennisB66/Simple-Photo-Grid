@@ -1,4 +1,4 @@
-"""Photo Grid - a small self-hosted server to upload photos and publish them."""
+"""Simple Photo Grid - a small self-hosted server to upload photos and publish them."""
 
 import json
 import os
@@ -42,7 +42,7 @@ app.config.update(
     MAX_CONTENT_LENGTH=int(os.environ.get("PHOTO_GRID_MAX_MB", 100)) * 1024 * 1024,
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
-    SITE_TITLE=os.environ.get("PHOTO_GRID_TITLE", "Photo Grid"),
+    SITE_TITLE=os.environ.get("PHOTO_GRID_TITLE", "Simple Photo Grid"),
 )
 
 if os.environ.get("PHOTO_GRID_BEHIND_PROXY") == "1":
@@ -893,7 +893,7 @@ if __name__ == "__main__":
     port = int(os.environ.get("PHOTO_GRID_PORT", 8000))
     try:
         from waitress import serve
-        print(f"Photo Grid running on http://{host}:{port}  (admin: /admin)")
+        print(f"Simple Photo Grid running on http://{host}:{port}  (admin: /admin)")
         serve(app, host=host, port=port)
     except ImportError:
         app.run(host=host, port=port)

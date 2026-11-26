@@ -28,7 +28,7 @@
           <form method="post" action="{{ url_for('meural_clear') }}" class="inline">
             <input type="hidden" name="csrf" value="{{ csrf_token() }}">
             <button class="danger" {{ 'disabled' if sync.running }}
-                    onclick="return confirm('Remove ALL photos and playlists from your Canvas, including ones that did not come from Photo Grid?
+                    onclick="return confirm('Remove ALL photos and playlists from your Canvas, including ones that did not come from Simple Photo Grid?
 
 Nothing is deleted from your Meural library, and synced albums stop being sent to the Canvas. You can undo this afterwards.')">Remove all photos from Canvas</button>
           </form>

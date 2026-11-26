@@ -1,4 +1,4 @@
-# Photo Grid container image (used by docker-compose.yml / Synology Container Manager).
+# Simple Photo Grid container image (used by docker-compose.yml / Synology Container Manager).
 FROM python:3.12-slim
 
 WORKDIR /app

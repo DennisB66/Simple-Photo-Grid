@@ -1,4 +1,4 @@
-# Start Photo Grid (creates the virtual env on first run).
+# Start Simple Photo Grid (creates the virtual env on first run).
 Set-Location $PSScriptRoot
 if (-not (Test-Path .venv)) {
     python -m venv .venv
