@@ -17,11 +17,11 @@
       {% if check.newer %}
         <div class="update-box">
           <p>Version <strong>{{ check.latest }}</strong> is available.</p>
-          <form method="post" action="{{ url_for('settings_update') }}"
-                onsubmit="this.querySelector('button').disabled = true; this.querySelector('button').textContent = 'Installing…'; return confirm('Install {{ check.latest }}? The site restarts afterwards (a few seconds offline).')">
+          <form method="post" action="{{ url_for('settings_update') }}" class="install-form">
             <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="action" value="install">
             <input type="hidden" name="tag" value="{{ check.latest }}">
-            <button name="action" value="install">Install {{ check.latest }} and restart</button>
+            <button data-confirm="Install {{ check.latest }}? The site restarts afterwards (a few seconds offline).">Install {{ check.latest }} and restart</button>
           </form>
           <small class="muted">{% if git_checkout %}Fetches the tag and fast-forwards; refused if this copy has uncommitted changes.
             {% else %}The current code is backed up to <code>data/backups</code> first. Your photos and settings aren't touched.{% endif %}</small>
@@ -37,9 +37,9 @@
     {% else %}
       <form method="post" action="{{ url_for('settings_update') }}">
         <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-        <p class="muted">The repository is private, so checking and downloading need a GitHub token that can read it.
-          Create a <em>fine-grained</em> token on GitHub (Settings → Developer settings) for this repository only,
-          with <em>Contents: Read-only</em>. It's stored in this site's database.</p>
+        <p class="muted">Not needed for the public repository. Add a token only if updates come from a private
+          repository, or GitHub limits how often you can check: a <em>fine-grained</em> token (GitHub Settings → Developer
+          settings) for that repository only, with <em>Contents: Read-only</em>. It's stored in this site's database.</p>
         <label>GitHub token {% if token_saved %}<small class="muted">(a token is saved)</small>{% endif %}
           <input type="password" name="token" autocomplete="off" placeholder="{{ 'Paste a new token to replace it' if token_saved else 'github_pat_…' }}"></label>
         <div class="actions">
@@ -50,4 +50,15 @@
       </form>
     {% endif %}
   </section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  // Ask first, then show progress. The action travels in a hidden field, because a disabled button isn't sent.
+  document.querySelectorAll(".install-form").forEach(f => f.addEventListener("submit", e => {
+    const b = f.querySelector("button");
+    if (!confirm(b.dataset.confirm)) { e.preventDefault(); return; }
+    setTimeout(() => { b.disabled = true; b.textContent = "Installing…"; });
+  }));
+</script>
 {% endblock %}

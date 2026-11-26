@@ -8,7 +8,7 @@
   <article class="single">
     {% if not photo.published %}<p class="flash error">Draft — only you can see this.</p>{% endif %}
     <a href="{{ url_for('album_page', album_id=in_albums[0].id) if in_albums|length == 1 else url_for('index') }}"
-       class="back-to-list" title="Back to the list">
+       class="back-to-list" title="Click to zoom · right-click for the list">
       <img src="{{ url_for('image', kind='full', name=photo.filename) }}" alt="{{ photo.title or 'Photo' }}">
     </a>
     {% if photo.title %}<h1>{{ photo.title }}</h1>{% endif %}
@@ -25,3 +25,4 @@
     </nav>
   </article>
 {% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='lightbox.js') }}"></script>{% endblock %}

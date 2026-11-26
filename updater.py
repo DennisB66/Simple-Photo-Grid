@@ -27,6 +27,8 @@ API = "https://api.github.com"
 TIMEOUT = (15, 120)
 RESTART_EXIT_CODE = 3  # start.ps1 restarts on this; Docker restarts on any exit
 KEEP = {"data", ".venv", ".git", "__pycache__"}  # never replaced by an update
+# Your own settings: kept when they exist, the new version's copy is saved next to them
+OWN_CONFIG = {"docker-compose.yml", ".env"}
 TAG_RE = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?$")
 
 
@@ -90,7 +92,16 @@ def check(repo, token, current):
 
 
 def is_git_checkout(base_dir):
-    return (Path(base_dir) / ".git").exists()
+    """A checkout that git itself can update. A copied .git folder doesn't count when git
+    isn't installed (as in the Docker image) or refuses the folder (e.g. other owner)."""
+    if not (Path(base_dir) / ".git").exists() or not shutil.which("git"):
+        return False
+    try:
+        r = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=base_dir,
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and r.stdout.strip() == "true"
 
 
 def _git(base_dir, *args, token=None):
@@ -148,6 +159,11 @@ def _install_download(base_dir, repo, tag, token, backup_root, log):
             if item.name in KEEP:
                 continue
             dest = Path(base_dir) / item.name
+            if item.name in OWN_CONFIG and dest.exists():
+                if item.read_bytes() != dest.read_bytes():
+                    shutil.copy2(item, dest.with_name(item.name + ".new"))
+                    log(f"Kept your {item.name}; the new version's copy is {item.name}.new.")
+                continue
             if item.is_dir():
                 shutil.copytree(item, dest, dirs_exist_ok=True)
             else:

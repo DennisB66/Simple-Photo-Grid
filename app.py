@@ -24,7 +24,7 @@ import requests
 import meural
 import updater
 
-APP_VERSION = "0.4"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.4.1"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -671,7 +671,8 @@ def settings_update():
         UPDATE_CHECK.clear()
         updater.restart_soon()
         return render_template("restarting.html", tag=tag, how=how)
-    abort(400)
+    flash("Unknown update action. Reload the page and try again.", "error")
+    return back
 
 
 @app.route("/admin/settings")
