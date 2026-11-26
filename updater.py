@@ -1,0 +1,191 @@
+"""Update Simple Photo Grid to a newer version from GitHub.
+
+Versions are git tags named vX.Y (or vX.Y.Z). A copy that is a git checkout is
+updated with git (fast-forward only, refused with local changes). Any other
+copy, such as a Docker install on a NAS, downloads the version's files, backs up
+the current code to data/backups/ and puts the new files in place. Data in the
+data folder is never touched. After an update the app restarts itself.
+"""
+
+import base64
+import io
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import requests
+
+DEFAULT_REPO = "DennisB66/Simple-Photo-Grid"
+API = "https://api.github.com"
+TIMEOUT = (15, 120)
+RESTART_EXIT_CODE = 3  # start.ps1 restarts on this; Docker restarts on any exit
+KEEP = {"data", ".venv", ".git", "__pycache__"}  # never replaced by an update
+TAG_RE = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?$")
+
+
+class UpdateError(Exception):
+    pass
+
+
+def parse_version(tag):
+    m = TAG_RE.match(tag or "")
+    return tuple(int(x or 0) for x in m.groups()) if m else None
+
+
+def installed_version(base_dir, fallback):
+    """The version written by the last update, else the one in the code."""
+    f = Path(base_dir) / "VERSION"
+    try:
+        v = f.read_text(encoding="utf-8").strip()
+        return v if parse_version(v) else fallback
+    except OSError:
+        return fallback
+
+
+def _headers(token):
+    h = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    if token:
+        h["Authorization"] = f"Bearer {token}"
+    return h
+
+
+def _get(url, token, **kw):
+    try:
+        r = requests.get(url, headers=_headers(token), timeout=TIMEOUT, **kw)
+    except requests.RequestException as e:
+        raise UpdateError(f"Can't reach GitHub: {e}")
+    if r.status_code in (401, 403):
+        raise UpdateError("GitHub refused the token. Check that it's valid and can read the "
+                          "repository's contents.")
+    if r.status_code == 404:
+        raise UpdateError("Repository not found. A private repository needs a GitHub token "
+                          "with read access to it.")
+    if not r.ok:
+        raise UpdateError(f"GitHub answered HTTP {r.status_code}.")
+    return r
+
+
+def versions(repo, token):
+    """All version tags on GitHub, newest first: [(tag, (x, y, z))]."""
+    tags = _get(f"{API}/repos/{repo}/tags", token, params={"per_page": 100}).json()
+    found = [(t["name"], parse_version(t["name"])) for t in tags]
+    return sorted([t for t in found if t[1]], key=lambda t: t[1], reverse=True)
+
+
+def check(repo, token, current):
+    """{"current", "latest", "newer": bool, "versions": [...]}"""
+    vs = versions(repo, token)
+    cur = parse_version(current) or (0, 0, 0)
+    latest = vs[0][0] if vs else None
+    return {"current": current, "latest": latest,
+            "newer": bool(vs) and vs[0][1] > cur,
+            "versions": [t for t, _ in vs]}
+
+
+def is_git_checkout(base_dir):
+    return (Path(base_dir) / ".git").exists()
+
+
+def _git(base_dir, *args, token=None):
+    cmd = ["git"]
+    if token:  # read-only token for this one command, never stored in git config
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        cmd += ["-c", f"http.https://github.com/.extraheader=Authorization: Basic {basic}"]
+    try:
+        r = subprocess.run(cmd + list(args), cwd=base_dir, capture_output=True, text=True,
+                           timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise UpdateError(f"git failed: {e}")
+    if r.returncode != 0:
+        raise UpdateError(f"git {args[0]} failed: {(r.stderr or r.stdout).strip()[:300]}")
+    return r.stdout
+
+
+def _install_git(base_dir, tag, token):
+    if _git(base_dir, "status", "--porcelain", "--untracked-files=no").strip():
+        raise UpdateError("This copy has changes that aren't committed. Commit or discard them "
+                          "first; the update won't overwrite your work.")
+    _git(base_dir, "fetch", "--tags", "origin", token=token)
+    _git(base_dir, "merge", "--ff-only", f"refs/tags/{tag}")
+
+
+def _install_download(base_dir, repo, tag, token, backup_root, log):
+    r = _get(f"{API}/repos/{repo}/tarball/{tag}", token, stream=True)
+    data = r.content
+    with tempfile.TemporaryDirectory() as tmp:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+            for m in tar.getmembers():  # refuse anything that would land outside tmp
+                target = Path(tmp, m.name).resolve()
+                if not str(target).startswith(str(Path(tmp).resolve())) or m.issym() or m.islnk():
+                    raise UpdateError(f"Unexpected file in download: {m.name}")
+            try:
+                tar.extractall(tmp, filter="data")
+            except TypeError:  # Python without extraction filters
+                tar.extractall(tmp)
+        roots = [p for p in Path(tmp).iterdir() if p.is_dir()]
+        if len(roots) != 1 or not (roots[0] / "app.py").is_file():
+            raise UpdateError("The download doesn't look like Simple Photo Grid.")
+        new = roots[0]
+
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        backup = Path(backup_root) / f"code-before-{tag}-{stamp}"
+        backup.mkdir(parents=True)
+        for item in Path(base_dir).iterdir():
+            if item.name in KEEP:
+                continue
+            dest = backup / item.name
+            (shutil.copytree if item.is_dir() else shutil.copy2)(item, dest)
+        log(f"Backed up the current code to {backup}.")
+
+        for item in new.iterdir():
+            if item.name in KEEP:
+                continue
+            dest = Path(base_dir) / item.name
+            if item.is_dir():
+                shutil.copytree(item, dest, dirs_exist_ok=True)
+            else:
+                shutil.copy2(item, dest)
+    (Path(base_dir) / "VERSION").write_text(tag + "\n", encoding="utf-8")
+    return backup
+
+
+def install(base_dir, repo, tag, token, backup_root, log=print):
+    """Install version `tag`. Returns a short description of what happened."""
+    if not parse_version(tag):
+        raise UpdateError(f"{tag} isn't a version tag.")
+    if is_git_checkout(base_dir):
+        log(f"Updating the git checkout to {tag}…")
+        _install_git(base_dir, tag, token)
+        how = "git checkout fast-forwarded"
+    else:
+        log(f"Downloading {tag} from GitHub…")
+        backup = _install_download(base_dir, repo, tag, token, backup_root, log)
+        how = f"files replaced (backup in {backup.name})"
+    req = Path(base_dir) / "requirements.txt"
+    if req.is_file():
+        log("Installing required Python packages…")
+        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q",
+                            "--disable-pip-version-check", "-r", str(req)],
+                           capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            raise UpdateError("The new code is in place, but installing its Python packages "
+                              f"failed: {(r.stderr or r.stdout).strip()[-300:]}")
+    return how
+
+
+def restart_soon(delay=1.5):
+    """Exit so start.ps1 or Docker starts the new code (after the response is sent)."""
+    import threading
+
+    def go():
+        time.sleep(delay)
+        os._exit(RESTART_EXIT_CODE)
+
+    threading.Thread(target=go, daemon=True).start()

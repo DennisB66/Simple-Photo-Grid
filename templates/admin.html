@@ -24,7 +24,7 @@
         <div class="actions">
           <button name="action" value="save">Save album</button>
           <a class="button secondary-link" href="{{ url_for('album_page', album_id=album.id) }}">View album page</a>
-          <a class="button secondary-link" href="{{ url_for('admin_meural') }}#album-{{ album.id }}">Meural…</a>
+          {% if meural_on %}<a class="button secondary-link" href="{{ url_for('admin_meural') }}#album-{{ album.id }}">Meural…</a>{% endif %}
           {% if album.photo_count %}
             <button class="danger" disabled title="Move or delete its photos first">Delete album</button>
           {% else %}

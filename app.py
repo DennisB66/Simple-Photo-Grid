@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import sqlite3
+import subprocess
 import time
 import uuid
 from contextlib import closing
@@ -19,6 +20,9 @@ from werkzeug.security import check_password_hash, generate_password_hash
 import requests
 
 import meural
+import updater
+
+APP_VERSION = "0.2"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -248,10 +252,31 @@ def check_csrf():
             abort(400, "Invalid or missing CSRF token. Reload the page and try again.")
 
 
+def meural_enabled():
+    """Meural integration switch (Settings page). Until it's set explicitly it is
+    on for installs already connected to Meural, off otherwise."""
+    value = get_setting("meural_enabled")
+    if value is None:
+        return get_setting("meural_auth") is not None
+    return value == "1"
+
+
+@app.before_request
+def meural_switch():
+    """With the integration off, its pages are closed (login and settings are kept)."""
+    endpoint = request.endpoint or ""
+    if (endpoint == "admin_meural" or endpoint.startswith("meural_")) and is_admin()             and not meural_enabled():
+        if request.method == "GET" and endpoint == "meural_status":
+            return jsonify(running=False, log=[], error=None, job=None)
+        flash("The Meural integration is switched off. Switch it on here to use it.", "error")
+        return redirect(url_for("admin_settings"))
+
+
 @app.context_processor
 def inject_globals():
     return {"csrf_token": csrf_token, "is_admin": is_admin(),
-            "site_title": app.config["SITE_TITLE"]}
+            "site_title": app.config["SITE_TITLE"],
+            "meural_on": is_admin() and meural_enabled()}
 
 
 def is_local_request():
@@ -571,6 +596,80 @@ def update_photo(photo_id):
     db.commit()
     back = safe_next(url_for("admin"))
     return redirect(back + f"#photo-{photo_id}" if action not in ("delete", "move") else back)
+
+
+GITHUB_REPO = os.environ.get("PHOTO_GRID_GITHUB_REPO", updater.DEFAULT_REPO)
+UPDATE_CHECK = {}  # last "check for updates" result
+
+
+def github_token():
+    return os.environ.get("PHOTO_GRID_GITHUB_TOKEN") or get_setting("github_token")
+
+
+def current_version():
+    return updater.installed_version(BASE_DIR, APP_VERSION)
+
+
+@app.route("/admin/settings/update", methods=["POST"])
+@login_required
+def settings_update():
+    action = request.form.get("action")
+    back = redirect(url_for("admin_settings") + "#update")
+    if action == "token":
+        token = request.form.get("token", "").strip()
+        if request.form.get("clear") == "1":
+            set_setting("github_token", "")
+            flash("GitHub token removed.", "ok")
+        elif token:
+            set_setting("github_token", token)
+            flash("GitHub token saved.", "ok")
+        return back
+    if action == "check":
+        UPDATE_CHECK.clear()
+        try:
+            UPDATE_CHECK.update(updater.check(GITHUB_REPO, github_token(), current_version()))
+            UPDATE_CHECK["at"] = now()
+        except updater.UpdateError as e:
+            flash(f"Couldn't check for updates: {e}", "error")
+        return back
+    if action == "install":
+        tag = request.form.get("tag", "")
+        if tag not in UPDATE_CHECK.get("versions", []):
+            flash("Check for updates first.", "error")
+            return back
+        if MEURAL_SYNC.state["running"]:
+            flash("A Meural sync is running. Update when it has finished.", "error")
+            return back
+        try:
+            how = updater.install(BASE_DIR, GITHUB_REPO, tag, github_token(),
+                                  DATA_DIR / "backups", log=app.logger.info)
+        except (updater.UpdateError, OSError, subprocess.SubprocessError) as e:
+            flash(f"Update to {tag} failed: {e}", "error")
+            return back
+        UPDATE_CHECK.clear()
+        updater.restart_soon()
+        return render_template("restarting.html", tag=tag, how=how)
+    abort(400)
+
+
+@app.route("/admin/settings", methods=["GET", "POST"])
+@login_required
+def admin_settings():
+    if request.method == "POST":
+        on = request.form.get("meural_enabled") == "1"
+        set_setting("meural_enabled", "1" if on else "0")
+        flash("Meural integration switched on." if on else
+              "Meural integration switched off. Your Meural login and sync settings are kept "
+              "for when you switch it back on.", "ok")
+        return redirect(url_for("admin_settings"))
+    return render_template("admin_settings.html", meural_enabled=meural_enabled(),
+                           meural_connected=get_setting("meural_auth") is not None,
+                           meural_running=MEURAL_SYNC.state["running"],
+                           version=current_version(), repo=GITHUB_REPO,
+                           token_saved=bool(get_setting("github_token")),
+                           token_from_env=bool(os.environ.get("PHOTO_GRID_GITHUB_TOKEN")),
+                           git_checkout=updater.is_git_checkout(BASE_DIR),
+                           check=UPDATE_CHECK)
 
 
 # ----------------------------------------------------------------------- meural

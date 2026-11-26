@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Updating · {{ site_title }}{% endblock %}
+{% block head %}<meta http-equiv="refresh" content="8;url={{ url_for('admin_settings') }}">{% endblock %}
+{% block content %}
+  <section class="card narrow">
+    <h1>Installed {{ tag }}</h1>
+    <p>{{ how|capitalize }}. The site is restarting and comes back in a few seconds; this page reloads by itself.</p>
+    <p class="muted">If it doesn't come back, start it again (<code>.\start.ps1</code>, or restart the container).</p>
+  </section>
+{% endblock %}

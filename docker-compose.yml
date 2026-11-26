@@ -9,7 +9,9 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      - ./data:/app/data   # photos, database and keys stay on the host; back this up
+      # The code and data/ come from this folder on the host, so updates installed
+      # from the Settings page are kept. data/ holds photos, database and keys: back it up.
+      - ./:/app
     environment:
       PHOTO_GRID_TITLE: "Simple Photo Grid"
       # Set to 1 when the site is served through a reverse proxy (e.g. DSM's) on HTTPS.
@@ -17,3 +19,5 @@ services:
       # Needed only for a fresh install without a copied data/ folder: inside Docker
       # the first-time setup page can't be used, so set the admin password here.
       # PHOTO_GRID_PASSWORD: "choose-a-long-password"
+      # Read-only GitHub token for updates from the Settings page (or enter it there).
+      # PHOTO_GRID_GITHUB_TOKEN: "github_pat_..."

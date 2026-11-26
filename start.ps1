@@ -3,6 +3,9 @@ Set-Location $PSScriptRoot
 if (-not (Test-Path .venv)) {
     python -m venv .venv
 }
-# Installs anything new in requirements.txt (quick when everything is present).
-.\.venv\Scripts\python -m pip install -q --disable-pip-version-check -r requirements.txt
-.\.venv\Scripts\python app.py
+do {
+    # Installs anything new in requirements.txt (quick when everything is present).
+    .\.venv\Scripts\python -m pip install -q --disable-pip-version-check -r requirements.txt
+    .\.venv\Scripts\python app.py
+    # Exit code 3 means "restart": the app installed an update from the Settings page.
+} while ($LASTEXITCODE -eq 3)

@@ -7,6 +7,8 @@ A small self-hosted web server for uploading photos and publishing them as a pub
 - **Manage page** at `/admin?album=<id>` (password protected): photos are managed one album at a time. Open an album to drag & drop uploads into it, edit titles and captions, publish or unpublish, move a photo to another album, or delete it.
 - **Albums** at `/albums`, one page per album at `/a/<id>`. Every photo is in exactly one album. Create albums on the Manage page and pick a cover with *Make cover*. An album only appears publicly once at least one of its photos is published. Only empty albums can be deleted.
 - New uploads are **drafts** unless you tick *Publish immediately*. Drafts and their image files return 404 to anyone who isn't logged in.
+- **Settings** page in the admin menu: switch the Meural integration on or off. When it's off, the Meural page and links are hidden; your Meural login and sync settings are kept.
+- **Software update** on the Settings page: *Check for updates* looks for newer version tags (`vX.Y`) on GitHub, and *Install* puts the new version in place and restarts the site. A git checkout is fast-forwarded with git (refused if it has uncommitted changes); other copies download the files and back up the current code to `data/backups/` first. The repository is private, so enter a read-only GitHub token (fine-grained, *Contents: Read-only*) on the Settings page or set `PHOTO_GRID_GITHUB_TOKEN`. Restarting works with `start.ps1` and Docker.
 - **Meural Canvas sync** on the admin **Meural** page: log in with your Meural (NETGEAR) account, then click *Send to Meural* on an album. The album becomes a playlist on the Canvas with the same photos, titles and captions, sent to the frames you tick. Later syncs only upload what changed: new photos are added, and photos removed from the album (or deleted) are taken off the playlist and out of your Meural library. Only published photos are sent unless *Include drafts* is ticked. Photos are uploaded as upright JPEGs, at most 3840 px on the long side. Syncing is one-way and runs when you click *Sync now*. Changes made in the Meural app to a synced playlist are overwritten. *Stop syncing*, or deleting the album, deletes its playlist from Meural. *Remove all photos from Canvas* takes every playlist and photo off your frames, including content that didn't come from Simple Photo Grid. Nothing is deleted from your Meural library, and synced albums stop being sent to the frames; *Undo* puts everything back.
 
 ## Run it
@@ -30,6 +32,8 @@ Setup by hand: `python -m venv .venv`, then `.venv\Scripts\pip install -r requir
 | `PHOTO_GRID_DATA` | `./data` | Where photos, thumbnails and the SQLite database are stored |
 | `PHOTO_GRID_MAX_MB` | `100` | Max upload size per file |
 | `PHOTO_GRID_BEHIND_PROXY` | `0` | Set to `1` behind an HTTPS reverse proxy, so links use the proxy's scheme and host name |
+| `PHOTO_GRID_GITHUB_TOKEN` | *(unset)* | Read-only GitHub token for updates (otherwise entered on the Settings page) |
+| `PHOTO_GRID_GITHUB_REPO` | `DennisB66/Simple-Photo-Grid` | Where updates come from |
 | `PHOTO_GRID_MEURAL_API` | `https://api.meural.com/v1` | Meural API base URL (try `https://api.meural.com/v0` if syncing fails with HTTP 404) |
 | `PHOTO_GRID_MEURAL_API_VERSION` | `4` | Value of the `x-meural-api-version` header |
 
@@ -51,7 +55,7 @@ docker compose up -d --build
 2. Container Manager → **Project** → **Create**: path `/volume1/docker/simple-photo-grid`, *Use existing docker-compose.yml*.
 3. Open `http://<NAS-IP>:8000`.
 
-Without a copied `data/` folder, set `PHOTO_GRID_PASSWORD` in `docker-compose.yml` (the first-time setup page only works from the server itself, and in a container your browser never counts as that). For HTTPS, add a DSM reverse proxy (Control Panel → Login Portal → Advanced → Reverse Proxy) from `https://your.domain` to `http://localhost:8000` and set `PHOTO_GRID_BEHIND_PROXY: "1"`. Back up the `data` folder with Hyper Backup. To update, copy the new code over the old and rebuild the project.
+Without a copied `data/` folder, set `PHOTO_GRID_PASSWORD` in `docker-compose.yml` (the first-time setup page only works from the server itself, and in a container your browser never counts as that). For HTTPS, add a DSM reverse proxy (Control Panel → Login Portal → Advanced → Reverse Proxy) from `https://your.domain` to `http://localhost:8000` and set `PHOTO_GRID_BEHIND_PROXY: "1"`. Back up the `data` folder with Hyper Backup. To update, use *Software update* on the Settings page, or copy the new code over the old and rebuild the project. If a new version adds Python packages, rebuild the project once so they're part of the image.
 
 ## Putting it on the internet
 
