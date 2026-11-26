@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Storage · Settings · {{ site_title }}{% endblock %}
+{% block head %}{% if move.running %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
+{% block content %}
+  {% include "_settings_tabs.html" %}
+  <section class="card settings">
+    <h1>Storage</h1>
+    <table class="storage">
+      <tr><th>Photos</th>
+        <td><code>{{ photos_dir }}</code>
+          {% if from_env %}<br><small class="muted">set with <code>PHOTO_GRID_PHOTOS</code></small>{% endif %}</td></tr>
+      <tr><th></th><td>{{ originals[0] }} photo file{{ '' if originals[0] == 1 else 's' }} · {{ originals[1]|filesize }}
+        · thumbnails {{ thumbs[1]|filesize }}{% if free is not none %} · {{ free|filesize }} free{% endif %}</td></tr>
+      <tr><th>Database &amp; keys</th><td><code>{{ data_dir }}</code></td></tr>
+    </table>
+
+    {% if move.running %}
+      <p class="flash ok">Moving photos to the new location… {{ move.done }} of {{ move.total }} files.</p>
+    {% elif move.error %}
+      <p class="flash error">Moving stopped: {{ move.error }}</p>
+    {% elif move.finished %}
+      <p class="flash ok">{{ move.finished }}</p>
+    {% endif %}
+
+    {% if left_behind and not move.running %}
+      <div class="update-box">
+        <p><strong>{{ left_behind }} photo{{ '' if left_behind == 1 else 's' }}</strong> are still in the old location,
+          <code>{{ data_dir }}/originals</code>.</p>
+        <form method="post" action="{{ url_for('settings_storage') }}"
+              onsubmit="return confirm('Move {{ left_behind }} photo(s) and their thumbnails to {{ photos_dir }}?')">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <button name="action" value="move">Move them to {{ photos_dir }}</button>
+        </form>
+        <small class="muted">Files that already exist in the new location aren't overwritten.</small>
+      </div>
+    {% endif %}
+    {% if missing %}
+      <p class="flash error">{{ missing }} of {{ photo_count }} photo{{ '' if photo_count == 1 else 's' }} can't be found in
+        <code>{{ photos_dir }}/originals</code>{% if left_behind %}; move them over with the button above{% endif %}.</p>
+    {% endif %}
+
+    <h2>Storing photos somewhere else</h2>
+    <p class="muted">The photo location is set where the app is started, so it can point at a folder outside the
+      container, such as a Synology shared folder. The database stays in <code>{{ data_dir }}</code>.</p>
+    <ol class="muted steps">
+      <li>In <code>docker-compose.yml</code>, mount the folder and set <code>PHOTO_GRID_PHOTOS</code>:
+        <pre>    volumes:
+      - ./:/app
+      - /volume1/photo/simple-photo-grid:/photos
+    environment:
+      PHOTO_GRID_PHOTOS: "/photos"</pre>
+        Without Docker, set <code>PHOTO_GRID_PHOTOS</code> to the folder before starting.</li>
+      <li>Rebuild or restart the project, then come back here and move the existing photos over.</li>
+    </ol>
+  </section>
+{% endblock %}

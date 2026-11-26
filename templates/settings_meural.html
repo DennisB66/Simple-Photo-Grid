@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Meural · Settings · {{ site_title }}{% endblock %}
+{% block content %}
+  {% include "_settings_tabs.html" %}
+  <section class="card settings">
+    <h1>Meural</h1>
+    <form method="post" action="{{ url_for('settings_meural') }}">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label class="switch-row">
+        <input type="checkbox" name="meural_enabled" value="1" {{ 'checked' if meural_enabled }}>
+        <span>
+          <strong>Meural Canvas integration</strong><br>
+          <small class="muted">Sync albums to playlists on a Meural Canvas. When it's off, the Meural page and links are
+            hidden and nothing is sent to Meural. Your Meural login and sync settings are kept, and what's already on
+            the Canvas stays there.</small>{% if meural_connected %}<br><small class="muted">Currently connected to a Meural account{% if meural_enabled %} · <a href="{{ url_for('admin_meural') }}">open the Meural page</a>{% endif %}.</small>{% endif %}
+        </span>
+      </label>
+      {% if meural_running %}<p class="flash error">A Meural sync is running. It finishes even if you switch the integration off.</p>{% endif %}
+      <div class="actions"><button>Save settings</button></div>
+    </form>
+  </section>
+{% endblock %}

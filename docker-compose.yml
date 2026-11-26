@@ -12,8 +12,14 @@ services:
       # The code and data/ come from this folder on the host, so updates installed
       # from the Settings page are kept. data/ holds photos, database and keys: back it up.
       - ./:/app
+      # Optional: keep the photo files in another folder on the NAS (e.g. a shared folder).
+      # Uncomment both this line and PHOTO_GRID_PHOTOS below, then use
+      # Settings -> Storage to move existing photos there.
+      - /volume1/photo/simple-photo-grid:/photos
     environment:
       PHOTO_GRID_TITLE: "Simple Photo Grid"
+      # Where photo files and thumbnails are stored (default: the data folder).
+      PHOTO_GRID_PHOTOS: "/photos"
       # Set to 1 when the site is served through a reverse proxy (e.g. DSM's) on HTTPS.
       PHOTO_GRID_BEHIND_PROXY: "0"
       # Needed only for a fresh install without a copied data/ folder: inside Docker

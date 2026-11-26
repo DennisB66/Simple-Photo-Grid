@@ -3,8 +3,10 @@
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import subprocess
+import threading
 import time
 import uuid
 from contextlib import closing
@@ -22,20 +24,32 @@ import requests
 import meural
 import updater
 
-APP_VERSION = "0.2"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.3"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
-ORIGINALS_DIR = DATA_DIR / "originals"
-THUMBS_DIR = DATA_DIR / "thumbs"
+# The photo files can live elsewhere (e.g. a NAS shared folder mounted into the
+# container); the database and keys stay in DATA_DIR.
+PHOTOS_DIR = Path(os.environ.get("PHOTO_GRID_PHOTOS") or DATA_DIR)
+ORIGINALS_DIR = PHOTOS_DIR / "originals"
+THUMBS_DIR = PHOTOS_DIR / "thumbs"
+OLD_ORIGINALS_DIR = DATA_DIR / "originals"  # where photos were before PHOTO_GRID_PHOTOS
+OLD_THUMBS_DIR = DATA_DIR / "thumbs"
 DB_PATH = DATA_DIR / "photos.db"
 SECRET_FILE = DATA_DIR / "secret.key"
 
 ALLOWED_FORMATS = {"JPEG": ".jpg", "PNG": ".png", "GIF": ".gif", "WEBP": ".webp"}
 THUMB_SIZE = (800, 800)
 
-for d in (ORIGINALS_DIR, THUMBS_DIR):
-    d.mkdir(parents=True, exist_ok=True)
+for d in (DATA_DIR, ORIGINALS_DIR, THUMBS_DIR):
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        probe = d / ".write-test"
+        probe.write_text("ok")
+        probe.unlink()
+    except OSError as e:
+        raise SystemExit(f"Can't write to {d}: {e}\nCheck the folder exists and is writable "
+                         "(in Docker: that it's mounted in docker-compose.yml).")
 
 if not SECRET_FILE.exists():
     SECRET_FILE.write_text(secrets.token_hex(32))
@@ -269,7 +283,7 @@ def meural_switch():
         if request.method == "GET" and endpoint == "meural_status":
             return jsonify(running=False, log=[], error=None, job=None)
         flash("The Meural integration is switched off. Switch it on here to use it.", "error")
-        return redirect(url_for("admin_settings"))
+        return redirect(url_for("settings_meural"))
 
 
 @app.context_processor
@@ -614,7 +628,7 @@ def current_version():
 @login_required
 def settings_update():
     action = request.form.get("action")
-    back = redirect(url_for("admin_settings") + "#update")
+    back = redirect(url_for("settings_update_page"))
     if action == "token":
         token = request.form.get("token", "").strip()
         if request.form.get("clear") == "1":
@@ -652,19 +666,115 @@ def settings_update():
     abort(400)
 
 
-@app.route("/admin/settings", methods=["GET", "POST"])
+@app.route("/admin/settings")
 @login_required
 def admin_settings():
+    return redirect(url_for("settings_meural"))
+
+
+@app.route("/admin/settings/meural", methods=["GET", "POST"])
+@login_required
+def settings_meural():
     if request.method == "POST":
         on = request.form.get("meural_enabled") == "1"
         set_setting("meural_enabled", "1" if on else "0")
         flash("Meural integration switched on." if on else
               "Meural integration switched off. Your Meural login and sync settings are kept "
               "for when you switch it back on.", "ok")
-        return redirect(url_for("admin_settings"))
-    return render_template("admin_settings.html", meural_enabled=meural_enabled(),
+        return redirect(url_for("settings_meural"))
+    return render_template("settings_meural.html", meural_enabled=meural_enabled(),
                            meural_connected=get_setting("meural_auth") is not None,
-                           meural_running=MEURAL_SYNC.state["running"],
+                           meural_running=MEURAL_SYNC.state["running"])
+
+
+def folder_usage(folder):
+    """(file count, bytes) of a folder, 0/0 if it doesn't exist."""
+    count = size = 0
+    if folder.is_dir():
+        for f in folder.iterdir():
+            if f.is_file() and not f.name.startswith("."):
+                count += 1
+                size += f.stat().st_size
+    return count, size
+
+
+def photos_left_behind():
+    """Photo files still in the old location after PHOTO_GRID_PHOTOS was set."""
+    if PHOTOS_DIR.resolve() == DATA_DIR.resolve() or not OLD_ORIGINALS_DIR.is_dir():
+        return []
+    return [f for f in OLD_ORIGINALS_DIR.iterdir() if f.is_file() and not f.name.startswith(".")]
+
+
+STORAGE_MOVE = {"running": False, "done": 0, "total": 0, "error": None, "finished": None}
+
+
+def move_old_photos():
+    """Move originals and thumbnails from the old location (DATA_DIR) to PHOTOS_DIR.
+    Files that already exist at the destination are left in place (not overwritten)."""
+    STORAGE_MOVE.update(running=True, done=0, error=None, finished=None)
+    try:
+        jobs = [(f, ORIGINALS_DIR / f.name) for f in photos_left_behind()]
+        if OLD_THUMBS_DIR.is_dir():
+            jobs += [(f, THUMBS_DIR / f.name) for f in OLD_THUMBS_DIR.iterdir()
+                     if f.is_file() and not f.name.startswith(".")]
+        STORAGE_MOVE["total"] = len(jobs)
+        skipped = 0
+        for src, dest in jobs:
+            if dest.exists():
+                skipped += 1  # never overwrite; the old copy stays for you to check
+            else:
+                shutil.move(str(src), str(dest))
+            STORAGE_MOVE["done"] += 1
+        moved = len(jobs) - skipped
+        STORAGE_MOVE["finished"] = (
+            f"Moved {moved} file{'' if moved == 1 else 's'}"
+            + (f"; {skipped} {'file' if skipped == 1 else 'files'} already existed in the new "
+               f"location, so the old {'copy was' if skipped == 1 else 'copies were'} left in "
+               "place" if skipped else "") + ".")
+    except OSError as e:
+        STORAGE_MOVE["error"] = str(e)
+    finally:
+        STORAGE_MOVE["running"] = False
+
+
+@app.route("/admin/settings/storage", methods=["GET", "POST"])
+@login_required
+def settings_storage():
+    if request.method == "POST":
+        if request.form.get("action") != "move":
+            abort(400)
+        if not STORAGE_MOVE["running"] and photos_left_behind():
+            threading.Thread(target=move_old_photos, daemon=True, name="move-photos").start()
+        return redirect(url_for("settings_storage"))
+    db = get_db()
+    photo_count = db.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
+    missing = sum(1 for r in db.execute("SELECT filename FROM photos")
+                  if not (ORIGINALS_DIR / r["filename"]).is_file())
+    try:
+        free = shutil.disk_usage(PHOTOS_DIR).free
+    except OSError:
+        free = None
+    return render_template(
+        "settings_storage.html", data_dir=DATA_DIR, photos_dir=PHOTOS_DIR,
+        separate=PHOTOS_DIR.resolve() != DATA_DIR.resolve(),
+        from_env=bool(os.environ.get("PHOTO_GRID_PHOTOS")),
+        originals=folder_usage(ORIGINALS_DIR), thumbs=folder_usage(THUMBS_DIR),
+        free=free, photo_count=photo_count, missing=missing,
+        left_behind=len(photos_left_behind()), move=STORAGE_MOVE)
+
+
+@app.template_filter("filesize")
+def filesize(n):
+    for unit in ("bytes", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+@app.route("/admin/settings/update")
+@login_required
+def settings_update_page():
+    return render_template("settings_update.html",
                            version=current_version(), repo=GITHUB_REPO,
                            token_saved=bool(get_setting("github_token")),
                            token_from_env=bool(os.environ.get("PHOTO_GRID_GITHUB_TOKEN")),

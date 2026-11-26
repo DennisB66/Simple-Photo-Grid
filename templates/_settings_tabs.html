@@ -1,0 +1,5 @@
+<nav class="settings-tabs" aria-label="Settings">
+  <a href="{{ url_for('settings_meural') }}" class="chip {{ 'active' if request.endpoint == 'settings_meural' }}">Meural</a>
+  <a href="{{ url_for('settings_storage') }}" class="chip {{ 'active' if request.endpoint == 'settings_storage' }}">Storage</a>
+  <a href="{{ url_for('settings_update_page') }}" class="chip {{ 'active' if request.endpoint == 'settings_update_page' }}">Software update</a>
+</nav>
