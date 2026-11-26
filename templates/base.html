@@ -14,9 +14,8 @@
       <a href="{{ url_for('index') }}" {% if request.endpoint == 'index' %}class="active"{% endif %}>Photos</a>
       <a href="{{ url_for('albums') }}" {% if request.endpoint in ('albums', 'album_page') %}class="active"{% endif %}>Albums</a>
       {% if is_admin %}
+        {% if meural_on %}<a href="{{ url_for('meural_slideshow') }}" {% if request.endpoint == 'meural_slideshow' %}class="active"{% endif %}>Views</a>{% endif %}
         <a href="{{ url_for('admin') }}" {% if request.endpoint == 'admin' %}class="active"{% endif %}>Manage</a>
-        {% if meural_on %}<a href="{{ url_for('meural_slideshow') }}" {% if request.endpoint == 'meural_slideshow' %}class="active"{% endif %}>Slideshow</a>{% endif %}
-        {% if meural_on %}<a href="{{ url_for('admin_meural') }}" {% if request.endpoint == 'admin_meural' %}class="active"{% endif %}>Publish</a>{% endif %}
         <details class="menu">
           <summary {% if request.endpoint in ('settings_appearance', 'settings_meural', 'settings_storage', 'settings_update_page') %}class="active"{% endif %}>Settings</summary>
           <div class="menu-items">

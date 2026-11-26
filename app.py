@@ -25,7 +25,7 @@ import requests
 import meural
 import updater
 
-APP_VERSION = "0.5"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.6"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -97,7 +97,7 @@ def close_db(_exc):
 
 def init_db():
     with sqlite3.connect(DB_PATH) as db:
-        # The views feature was removed (albums remain).
+        # Leftovers of a much older views feature, which used these names.
         cols = [r[1] for r in db.execute("PRAGMA table_info(meural_gallery_items)")]
         if "view_id" in cols:
             db.execute("DROP TABLE meural_gallery_items")
@@ -133,18 +133,26 @@ def init_db():
                 PRIMARY KEY (photo_id, album_id)
             );
             CREATE INDEX IF NOT EXISTS idx_photo_albums_album ON photo_albums(album_id);
-            -- Meural Canvas sync: each synced album is one Meural playlist. meural_items
-            -- has no foreign key on purpose: when a photo is deleted we still need its
-            -- Meural id to remove it there.
-            CREATE TABLE IF NOT EXISTS meural_albums (
-                album_id    INTEGER PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE,
+            -- Publishing to Meural: a view is a named set of albums, published as one
+            -- Meural playlist. meural_items has no foreign key on purpose: when a photo
+            -- is deleted we still need its Meural id to remove it there.
+            CREATE TABLE IF NOT EXISTS publish_views (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                title       TEXT NOT NULL,
+                created_at  TEXT NOT NULL,
                 gallery_id  TEXT,
                 gallery_name TEXT,
                 devices     TEXT NOT NULL DEFAULT '',
                 include_drafts INTEGER NOT NULL DEFAULT 0,
                 last_sync   TEXT,
                 last_result TEXT,
-                last_ok     INTEGER
+                last_ok     INTEGER,
+                on_meural   INTEGER NOT NULL DEFAULT 1  -- 0: unsynced, kept for the slideshow
+            );
+            CREATE TABLE IF NOT EXISTS publish_view_albums (
+                view_id  INTEGER NOT NULL REFERENCES publish_views(id) ON DELETE CASCADE,
+                album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+                PRIMARY KEY (view_id, album_id)
             );
             CREATE TABLE IF NOT EXISTS meural_items (
                 photo_id    INTEGER PRIMARY KEY,
@@ -152,12 +160,52 @@ def init_db():
                 meta        TEXT,
                 uploaded_at TEXT
             );
-            CREATE TABLE IF NOT EXISTS meural_gallery_items (
-                album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
-                item_id  TEXT NOT NULL,
-                PRIMARY KEY (album_id, item_id)
+            CREATE TABLE IF NOT EXISTS meural_view_items (
+                view_id INTEGER NOT NULL REFERENCES publish_views(id) ON DELETE CASCADE,
+                item_id TEXT NOT NULL,
+                PRIMARY KEY (view_id, item_id)
             );
         """)
+        if "on_meural" not in [r[1] for r in db.execute("PRAGMA table_info(publish_views)")]:
+            db.execute("ALTER TABLE publish_views ADD COLUMN on_meural INTEGER NOT NULL DEFAULT 1")
+        migrate_album_sync(db)
+
+
+def migrate_album_sync(db):
+    """Up to v0.5 each album synced on its own. Each synced album becomes a view holding
+    just that album, keeping its Meural playlist, frames and last result."""
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "meural_albums" not in tables:
+        return
+    db.row_factory = sqlite3.Row
+    mapping = {}
+    for r in db.execute("SELECT m.*, a.title, a.created_at FROM meural_albums m "
+                        "JOIN albums a ON a.id = m.album_id ORDER BY a.title").fetchall():
+        cur = db.execute(
+            "INSERT INTO publish_views (title, created_at, gallery_id, gallery_name, devices, "
+            "include_drafts, last_sync, last_result, last_ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (r["title"], r["created_at"], r["gallery_id"], r["gallery_name"], r["devices"],
+             r["include_drafts"], r["last_sync"], r["last_result"], r["last_ok"]))
+        mapping[r["album_id"]] = cur.lastrowid
+        db.execute("INSERT INTO publish_view_albums (view_id, album_id) VALUES (?, ?)",
+                   (cur.lastrowid, r["album_id"]))
+    if "meural_gallery_items" in tables:
+        for r in db.execute("SELECT album_id, item_id FROM meural_gallery_items").fetchall():
+            if r["album_id"] in mapping:
+                db.execute("INSERT OR IGNORE INTO meural_view_items (view_id, item_id) "
+                           "VALUES (?, ?)", (mapping[r["album_id"]], r["item_id"]))
+    row = db.execute("SELECT value FROM settings WHERE key = 'meural_cleared'").fetchone()
+    if row:  # Undo of "Remove all photos from Canvas" puts the frames back on the views
+        saved = json.loads(row["value"])
+        old = saved.pop("album_devices", {})
+        saved["view_devices"] = {str(mapping[int(a)]): d for a, d in old.items()
+                                 if int(a) in mapping}
+        db.execute("UPDATE settings SET value = ? WHERE key = 'meural_cleared'",
+                   (json.dumps(saved),))
+    db.execute("DROP TABLE IF EXISTS meural_gallery_items")
+    db.execute("DROP TABLE meural_albums")
+    db.commit()
+    db.row_factory = None
 
 
 # Album queries. An album is visible to the public once it holds at least one
@@ -446,7 +494,25 @@ def admin():
     photos = db.execute(
         "SELECT p.* FROM photos p JOIN photo_albums pa ON pa.photo_id = p.id "
         "WHERE pa.album_id = ? ORDER BY p.id DESC", (album_id,)).fetchall()
-    return render_template("admin.html", photos=photos, albums=all_albums, album=album)
+    meural_view = None
+    connected = meural_enabled() and get_setting("meural_auth") is not None
+    if connected:
+        view_id = album_view_id(db, album_id)
+        meural_view = db.execute("SELECT * FROM publish_views WHERE id = ?",
+                                 (view_id,)).fetchone() if view_id else None
+    return render_template("admin.html", photos=photos, albums=all_albums, album=album,
+                           album_synced=album_synced(db, album_id),
+                           meural_connected=connected, meural_view=meural_view,
+                           sync=MEURAL_SYNC.state)
+
+
+def album_view_id(db, album_id):
+    """The view holding just this album (its playlist on Meural), if there is one."""
+    row = db.execute(
+        "SELECT va.view_id FROM publish_view_albums va WHERE va.album_id = ? AND "
+        "(SELECT COUNT(*) FROM publish_view_albums o WHERE o.view_id = va.view_id) = 1 "
+        "ORDER BY va.view_id LIMIT 1", (album_id,)).fetchone()
+    return row[0] if row else None
 
 
 @app.route("/admin/albums", methods=["POST"])
@@ -481,23 +547,43 @@ def update_album(album_id):
                        (title, request.form.get("description", "").strip()[:2000], album_id))
             flash("Album saved.", "ok")
     elif action == "delete":
-        if db.execute("SELECT 1 FROM photo_albums WHERE album_id = ?", (album_id,)).fetchone():
-            flash("Only empty albums can be deleted. Move its photos to another album or "
-                  "delete them first.", "error")
+        if album_synced(db, album_id):
+            flash("This album is synced with Meural. Unsync it from Meural first.", "error")
             return redirect(url_for("admin", album=album_id))
-        link = db.execute("SELECT gallery_id FROM meural_albums WHERE album_id = ? "
-                          "AND gallery_id IS NOT NULL", (album_id,)).fetchone()
-        if link:  # its Meural playlist is deleted on the next sync
-            drop = json.loads(get_setting("meural_drop_galleries") or "[]")
-            set_setting("meural_drop_galleries", json.dumps(drop + [link["gallery_id"]]))
+        photos = db.execute("SELECT p.* FROM photos p JOIN photo_albums pa ON pa.photo_id = p.id "
+                            "WHERE pa.album_id = ?", (album_id,)).fetchall()
+        db.executemany("DELETE FROM photos WHERE id = ?", [(p["id"],) for p in photos])
+        # views holding it just lose it; their playlists drop its photos at the next sync
         db.execute("DELETE FROM albums WHERE id = ?", (album_id,))
         db.commit()
-        flash(f"Album “{album['title']}” deleted.", "ok")
+        for p in photos:
+            remove_photo_files(p)
+        n = len(photos)
+        flash(f"Album “{album['title']}” deleted"
+              + (f", with its {n} photo{'' if n == 1 else 's'}." if n else "."), "ok")
         return redirect(url_for("admin"))
     else:
         abort(400)
     db.commit()
     return redirect(url_for("admin", album=album_id))
+
+
+def remove_photo_files(photo):
+    """Delete a photo's original and thumbnail (after its row is gone)."""
+    stem = Path(photo["filename"]).stem
+    for path in (ORIGINALS_DIR / photo["filename"], THUMBS_DIR / (stem + ".jpg")):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as e:  # e.g. file still open by a download on Windows
+            app.logger.warning("Could not remove %s: %s", path, e)
+
+
+def album_synced(db, album_id):
+    """Whether the album has its own playlist on Meural (Sync with Meural)."""
+    view_id = album_view_id(db, album_id)
+    return bool(view_id and db.execute(
+        "SELECT 1 FROM publish_views WHERE id = ? AND on_meural = 1 AND gallery_id IS NOT NULL",
+        (view_id,)).fetchone())
 
 
 def save_upload(file_storage, publish, album_id):
@@ -623,12 +709,7 @@ def update_photo(photo_id):
     elif action == "delete":
         db.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
         db.commit()  # photo is gone from the site even if file removal fails below
-        stem = Path(photo["filename"]).stem
-        for path in (ORIGINALS_DIR / photo["filename"], THUMBS_DIR / (stem + ".jpg")):
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as e:  # e.g. file still open by a download on Windows
-                app.logger.warning("Could not remove %s: %s", path, e)
+        remove_photo_files(photo)
         flash("Deleted.", "ok")
     else:
         abort(400)
@@ -862,8 +943,8 @@ def settings_update_page():
 
 
 # ----------------------------------------------------------------------- meural
-# One-way sync: each synced album becomes a Meural playlist ("gallery") with
-# the same photos, optionally sent to one or more Canvas frames.
+# One-way sync: each view (a set of albums) becomes a Meural playlist ("gallery")
+# with the photos of its albums, optionally sent to one or more Canvas frames.
 
 MEURAL_SYNC = meural.SyncRunner()
 MEURAL_PENDING = {}  # login waiting for a verification code: key -> (state, expires)
@@ -956,7 +1037,12 @@ def finish_meural_login(candidates):
 @app.route("/admin/meural")
 @login_required
 def admin_meural():
-    db = get_db()
+    """The old Publish page: views are on the Views page now."""
+    return redirect(url_for("meural_slideshow") + "#views")
+
+
+def views_context(db):
+    """What the views section (_views.html) needs."""
     client = meural_client(db)
     devices, device_error = [], None
     if client:
@@ -964,13 +1050,37 @@ def admin_meural():
             devices = client.devices()
         except meural.MeuralError as e:
             device_error = str(e)
-    links = {r["album_id"]: r for r in db.execute("SELECT * FROM meural_albums")}
-    return render_template(
-        "admin_meural.html", connected=client is not None,
-        account=get_setting("meural_account"), devices=devices, device_error=device_error,
-        device_name=meural.device_name, albums=album_summaries(admin=True), links=links,
-        cleared=json.loads(get_setting("meural_cleared") or "null"),
-        sync=MEURAL_SYNC.state)
+    return {"connected": client is not None, "devices": devices, "device_error": device_error,
+            "device_name": meural.device_name, "albums": album_summaries(admin=True),
+            "views": publish_views(db), "sync": MEURAL_SYNC.state}
+
+
+def publish_views(db):
+    """All views with their album ids and photo counts, by name."""
+    views = [dict(v) for v in db.execute(
+        "SELECT * FROM publish_views ORDER BY title COLLATE NOCASE, id")]
+    for v in views:
+        v["album_ids"] = [r[0] for r in db.execute(
+            "SELECT album_id FROM publish_view_albums WHERE view_id = ?", (v["id"],))]
+        c = db.execute("SELECT COUNT(*), COALESCE(SUM(p.published), 0) FROM photos p "
+                       "JOIN photo_albums pa ON pa.photo_id = p.id "
+                       "JOIN publish_view_albums va ON va.album_id = pa.album_id "
+                       "WHERE va.view_id = ?", (v["id"],)).fetchone()
+        v["photo_count"], v["published_count"] = c[0], c[1]
+    return views
+
+
+def view_albums_from_form(db):
+    """The album ids ticked in the form, if those albums exist."""
+    ids = {int(a) for a in request.form.getlist("albums") if a.isdigit()}
+    return [r[0] for r in db.execute("SELECT id FROM albums ORDER BY title COLLATE NOCASE")
+            if r[0] in ids]
+
+
+def set_view_albums(db, view_id, album_ids):
+    db.execute("DELETE FROM publish_view_albums WHERE view_id = ?", (view_id,))
+    db.executemany("INSERT INTO publish_view_albums (view_id, album_id) VALUES (?, ?)",
+                   [(view_id, a) for a in album_ids])
 
 
 @app.route("/admin/meural/connect", methods=["POST"])
@@ -1023,10 +1133,10 @@ def meural_disconnect():
     return redirect(url_for("settings_meural") + "#account")
 
 
-def run_meural_sync(album_ids, job_name, drop_galleries=()):
-    """Sync the given albums in the background, then delete Meural copies of
-    photos no synced album needs any more. `drop_galleries` are playlists to
-    delete first (from albums that stopped syncing)."""
+def run_meural_sync(view_ids, job_name, drop_galleries=()):
+    """Publish the given views in the background, then delete Meural copies of
+    photos no view needs any more. `drop_galleries` are playlists to delete
+    first (from views that were deleted)."""
     author = app.config["SITE_TITLE"]
 
     def job(log):
@@ -1041,62 +1151,156 @@ def run_meural_sync(album_ids, job_name, drop_galleries=()):
                 log(f"Deleted old playlist {gallery_id} on Meural.")
             db_set_setting(db, "meural_drop_galleries", None)
             failed = 0
-            for album_id in album_ids:
+            for view_id in view_ids:
                 try:
-                    meural.sync_album(client, db, album_id, ORIGINALS_DIR, author, log)
+                    meural.sync_view(client, db, view_id, ORIGINALS_DIR, author, log)
                 except meural.AuthError:
                     raise
                 except meural.PartialSync:
-                    failed += 1  # already recorded on the album
+                    failed += 1  # already recorded on the view
                 except Exception as e:
                     failed += 1
-                    log(f"Album {album_id}: {e}")
-                    db.execute("UPDATE meural_albums SET last_sync = ?, last_result = ?, "
-                               "last_ok = 0 WHERE album_id = ?", (now(), str(e)[:500], album_id))
+                    log(f"View {view_id}: {e}")
+                    db.execute("UPDATE publish_views SET last_sync = ?, last_result = ?, "
+                               "last_ok = 0 WHERE id = ?", (now(), str(e)[:500], view_id))
                     db.commit()
             if failed:
-                raise meural.MeuralError(f"{failed} album(s) didn't sync completely. "
+                raise meural.MeuralError(f"{failed} view(s) didn't sync completely. "
                                          "Run the sync again to retry.")
             meural.cleanup_items(client, db, log)
 
     return MEURAL_SYNC.start(job_name, job)
 
 
-@app.route("/admin/meural/albums/<int:album_id>", methods=["POST"])
+def delete_view(db, view):
+    """Delete a view, stop its slideshow, and delete its Meural playlist plus the
+    photos no other view uses (at the next sync when not connected)."""
+    db.execute("DELETE FROM publish_views WHERE id = ?", (view["id"],))
+    db.commit()
+    if CANVAS_SLIDESHOW.state.get("view_id") == view["id"]:
+        CANVAS_SLIDESHOW.stop()
+        flash("Its slideshow was stopped.", "ok")
+    if view["gallery_id"] and meural_client(db) is None:
+        drop = json.loads(get_setting("meural_drop_galleries") or "[]")
+        set_setting("meural_drop_galleries", json.dumps(drop + [view["gallery_id"]]))
+    elif view["gallery_id"] or view["last_sync"]:
+        ids = [r[0] for r in db.execute("SELECT id FROM publish_views WHERE on_meural = 1")]
+        run_meural_sync(ids, "clean-up", [view["gallery_id"]] if view["gallery_id"] else [])
+
+
+def unsync_view(db, view):
+    """Take a view off Meural (its playlist and the photos no other view uses) but keep
+    the view itself, e.g. for the slideshow."""
+    db.execute("UPDATE publish_views SET on_meural = 0, gallery_id = NULL, gallery_name = NULL, "
+               "last_sync = NULL, last_result = NULL, last_ok = NULL WHERE id = ?", (view["id"],))
+    db.execute("DELETE FROM meural_view_items WHERE view_id = ?", (view["id"],))
+    db.commit()
+    ids = [r[0] for r in db.execute("SELECT id FROM publish_views WHERE on_meural = 1")]
+    run_meural_sync(ids, "clean-up", [view["gallery_id"]] if view["gallery_id"] else [])
+
+
+@app.route("/admin/albums/<int:album_id>/meural", methods=["POST"])
 @login_required
-def meural_album(album_id):
+def meural_send_album(album_id):
+    """Sync an album to the Canvas as a playlist (action "sync", also to resync), or take
+    it off Meural again ("unsync"). The playlist is the view holding just this album,
+    made the first time (it then also shows under Views)."""
     db = get_db()
     album = db.execute("SELECT * FROM albums WHERE id = ?", (album_id,)).fetchone()
     if album is None:
         abort(404)
+    back = redirect(url_for("admin", album=album_id))
+    client = meural_client(db)
+    if client is None:
+        flash("Connect your Meural account in Settings → Meural first.", "error")
+        return back
+    view_id = album_view_id(db, album_id)
+    view = db.execute("SELECT * FROM publish_views WHERE id = ?", (view_id,)).fetchone()         if view_id else None
+    action = request.form.get("action", "sync")
+    if action == "unsync":
+        if view is None:
+            flash(f"“{album['title']}” isn't on Meural.", "error")
+        elif MEURAL_SYNC.state["running"]:
+            flash("A sync is running. Try again when it's done.", "error")
+        else:
+            unsync_view(db, view)
+            flash(f"“{album['title']}” no longer syncs to Meural. Its playlist is being "
+                  "deleted from the Canvas.", "ok")
+        return back
+    if action != "sync":
+        abort(400)
+    devices = view["devices"] if view else ""
+    if not devices:  # new, or taken off the frames: send it to every frame on the account
+        try:
+            devices = ",".join(str(d["id"]) for d in client.devices())
+        except meural.MeuralError as e:
+            flash(f"Couldn't load your Canvas frames: {e}", "error")
+            return back
+    if view is None:
+        view_id = db.execute("INSERT INTO publish_views (title, created_at, devices) "
+                             "VALUES (?, ?, ?)", (album["title"], now(), devices)).lastrowid
+        set_view_albums(db, view_id, [album_id])
+    else:
+        db.execute("UPDATE publish_views SET title = ?, devices = ?, on_meural = 1 WHERE id = ?",
+                   (album["title"], devices, view_id))  # the playlist follows a renamed album
+    db.commit()
+    if not run_meural_sync([view_id], f"“{album['title']}”"):
+        flash("A sync is already running. Try again when it's done.", "error")
+    return back
+
+
+@app.route("/admin/meural/views", methods=["POST"])
+@login_required
+def create_view():
+    db = get_db()
+    title = request.form.get("title", "").strip()[:200]
+    albums = view_albums_from_form(db)
+    if not title:
+        flash("Give the view a name.", "error")
+        return redirect(url_for("meural_slideshow") + "#new-view")
+    devices = ",".join(d for d in request.form.getlist("devices") if d.isalnum())
+    cur = db.execute("INSERT INTO publish_views (title, created_at, devices) VALUES (?, ?, ?)",
+                     (title, now(), devices))
+    set_view_albums(db, cur.lastrowid, albums)
+    db.commit()
+    flash(f"View “{title}” created.", "ok")
+    return redirect(url_for("meural_slideshow") + f"#view-{cur.lastrowid}")
+
+
+@app.route("/admin/meural/views/<int:view_id>", methods=["POST"])
+@login_required
+def meural_view(view_id):
+    db = get_db()
+    view = db.execute("SELECT * FROM publish_views WHERE id = ?", (view_id,)).fetchone()
+    if view is None:
+        abort(404)
     action = request.form.get("action")
-    back = url_for("admin_meural") + f"#album-{album_id}"
+    back = url_for("meural_slideshow") + f"#view-{view_id}"
     if action in ("save", "sync"):
+        title = request.form.get("title", "").strip()[:200] or view["title"]
         devices = ",".join(d for d in request.form.getlist("devices") if d.isalnum())
         drafts = int(request.form.get("include_drafts") == "1")
-        db.execute("INSERT INTO meural_albums (album_id, devices, include_drafts) VALUES (?, ?, ?) "
-                   "ON CONFLICT(album_id) DO UPDATE SET devices = excluded.devices, "
-                   "include_drafts = excluded.include_drafts", (album_id, devices, drafts))
+        db.execute("UPDATE publish_views SET title = ?, devices = ?, include_drafts = ? "
+                   "WHERE id = ?", (title, devices, drafts, view_id))
+        set_view_albums(db, view_id, view_albums_from_form(db))
         db.commit()
-        if action == "sync":
-            if not run_meural_sync([album_id], f"“{album['title']}”"):
+        if action == "sync" and meural_client(db) is None:
+            flash("View saved. Connect your Meural account in Settings → Meural to send it "
+                  "to Meural.", "error")
+        elif action == "sync":
+            db.execute("UPDATE publish_views SET on_meural = 1 WHERE id = ?", (view_id,))
+            db.commit()
+            if not run_meural_sync([view_id], f"“{title}”"):
                 flash("A sync is already running. Try again when it's done.", "error")
         else:
-            flash(f"Settings for “{album['title']}” saved. Click Sync now to apply them.", "ok")
-    elif action == "unlink":
+            flash(f"View “{title}” saved.", "ok")
+    elif action == "delete":
         if MEURAL_SYNC.state["running"]:
             flash("A sync is running. Try again when it's done.", "error")
             return redirect(back)
-        link = db.execute("SELECT gallery_id FROM meural_albums WHERE album_id = ?",
-                          (album_id,)).fetchone()
-        db.execute("DELETE FROM meural_albums WHERE album_id = ?", (album_id,))
-        db.execute("DELETE FROM meural_gallery_items WHERE album_id = ?", (album_id,))
-        db.commit()
-        # Delete its playlist, then photos no other synced album uses.
-        ids = [r[0] for r in db.execute("SELECT album_id FROM meural_albums")]
-        run_meural_sync(ids, "clean-up",
-                        [link["gallery_id"]] if link and link["gallery_id"] else [])
-        flash(f"“{album['title']}” no longer syncs to Meural.", "ok")
+        delete_view(db, view)
+        flash(f"View “{view['title']}” deleted.", "ok")
+        return redirect(url_for("meural_slideshow") + "#views")
     else:
         abort(400)
     return redirect(back)
@@ -1105,27 +1309,29 @@ def meural_album(album_id):
 @app.route("/admin/meural/sync", methods=["POST"])
 @login_required
 def meural_sync_all():
-    ids = [r[0] for r in get_db().execute("SELECT album_id FROM meural_albums")]
-    if not ids and not get_setting("meural_drop_galleries"):
-        flash("No albums sync to Meural yet.", "error")
-    elif not run_meural_sync(ids, "all synced albums"):
+    ids = [r[0] for r in get_db().execute("SELECT id FROM publish_views WHERE on_meural = 1")]
+    if meural_client() is None:
+        flash("Connect your Meural account in Settings → Meural first.", "error")
+    elif not ids and not get_setting("meural_drop_galleries"):
+        flash("There are no views to publish yet.", "error")
+    elif not run_meural_sync(ids, "all views"):
         flash("A sync is already running.", "error")
-    return redirect(url_for("admin_meural"))
+    return redirect(url_for("meural_slideshow") + "#views")
 
 
 @app.route("/admin/meural/clear", methods=["POST"])
 @login_required
 def meural_clear():
     """Take every playlist and photo off all Canvas frames (nothing is deleted
-    from the Meural library) and stop sending synced albums to them."""
+    from the Meural library) and stop sending views to them."""
     def job(log):
         with closing(connect_db()) as db:
             client = meural_client(db)
             if client is None:
                 raise meural.AuthError("Not connected to Meural.")
-            album_devices = {str(r["album_id"]): r["devices"] for r in db.execute(
-                "SELECT album_id, devices FROM meural_albums WHERE devices != ''")}
-            db.execute("UPDATE meural_albums SET devices = ''")
+            view_devices = {str(r["id"]): r["devices"] for r in db.execute(
+                "SELECT id, devices FROM publish_views WHERE devices != ''")}
+            db.execute("UPDATE publish_views SET devices = ''")
             db.commit()
             removed = {}
             try:
@@ -1133,9 +1339,9 @@ def meural_clear():
             finally:
                 # keep what we removed so Undo can put it back, even after a partial run
                 anything = any(v["galleries"] or v["items"] for v in removed.values())
-                if anything or album_devices:
+                if anything or view_devices:
                     db_set_setting(db, "meural_cleared", json.dumps(
-                        {"removed": removed, "album_devices": album_devices, "at": now()}))
+                        {"removed": removed, "view_devices": view_devices, "at": now()}))
             left = [f"Canvas {d}: {v['leftover']}" for d, v in removed.items() if v.get("leftover")]
             if left:
                 raise meural.MeuralError(
@@ -1147,7 +1353,7 @@ def meural_clear():
 
     if not MEURAL_SYNC.start("clearing the Canvas", job):
         flash("A sync is running. Try again when it's done.", "error")
-    return redirect(safe_next(url_for("admin_meural")))
+    return redirect(safe_next(url_for("meural_slideshow")))
 
 
 @app.route("/admin/meural/restore", methods=["POST"])
@@ -1160,15 +1366,15 @@ def meural_restore():
             if client is None or not saved:
                 raise meural.MeuralError("Nothing to put back.")
             meural.restore_devices(client, saved["removed"], log)
-            for album_id, devices in saved["album_devices"].items():
-                db.execute("UPDATE meural_albums SET devices = ? WHERE album_id = ? AND devices = ''",
-                           (devices, int(album_id)))
+            for view_id, devices in saved.get("view_devices", {}).items():
+                db.execute("UPDATE publish_views SET devices = ? WHERE id = ? AND devices = ''",
+                           (devices, int(view_id)))
             db.commit()
             db_set_setting(db, "meural_cleared", None)
 
     if not MEURAL_SYNC.start("putting photos back on the Canvas", job):
         flash("A sync is running. Try again when it's done.", "error")
-    return redirect(safe_next(url_for("admin_meural")))
+    return redirect(safe_next(url_for("meural_slideshow")))
 
 
 def get_flashed_messages_peek():
@@ -1225,7 +1431,7 @@ def update_canvas_frames(addresses):
 def meural_slideshow():
     return render_template("slideshow.html", frames=canvas_frames(get_db()),
                            slideshow=CANVAS_SLIDESHOW.state, intervals=SLIDESHOW_INTERVALS,
-                           albums=album_summaries(admin=True))
+                           **views_context(get_db()))
 
 
 @app.route("/admin/meural/local/slideshow", methods=["POST"])
@@ -1240,14 +1446,15 @@ def meural_local_slideshow():
         CANVAS_SLIDESHOW.next()
         time.sleep(1)  # usually enough for the next photo to be on its way
     elif action == "start":
-        album_id = album_from_form()
+        view_id = request.form.get("view_id", type=int)
         interval = request.form.get("interval", type=int)
-        if album_id is None or interval not in dict(SLIDESHOW_INTERVALS):
+        if interval not in dict(SLIDESHOW_INTERVALS) or not get_db().execute(
+                "SELECT 1 FROM publish_views WHERE id = ?", (view_id,)).fetchone():
             abort(400)
         if not canvas_frames(get_db()):
             flash("Add your Canvas first.", "error")
             return back
-        CANVAS_SLIDESHOW.start({"album_id": album_id, "interval": interval,
+        CANVAS_SLIDESHOW.start({"view_id": view_id, "interval": interval,
                                 "shuffle": request.form.get("shuffle") == "1",
                                 "include_drafts": request.form.get("include_drafts") == "1"})
         time.sleep(1)

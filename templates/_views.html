@@ -1,0 +1,83 @@
+{# Views (sets of albums): edited here, shown by the slideshow and sent to Meural as playlists. #}
+{% macro album_picks(chosen) %}
+  <div class="album-picks small">
+    <span class="muted">Albums:</span>
+    {% for a in albums %}
+      <label class="check"><input type="checkbox" name="albums" value="{{ a.id }}" {{ 'checked' if a.id in chosen }}> {{ a.title }} <small class="muted">({{ a.photo_count }})</small></label>
+    {% endfor %}
+  </div>
+{% endmacro %}
+{% macro device_picks(chosen, preset) %}
+  {% if devices %}
+    <div class="album-picks small">
+      <span class="muted">Send to:</span>
+      {% for d in devices %}
+        <label class="check"><input type="checkbox" name="devices" value="{{ d.id }}" {{ 'checked' if d.id|string in chosen or (preset and devices|length == 1) }}> {{ device_name(d) }}</label>
+      {% endfor %}
+    </div>
+  {% endif %}
+{% endmacro %}
+<section class="card" id="views">
+    <h1>Views <small class="muted">· sets of albums, for the slideshow and Meural playlists</small></h1>
+    <p class="muted">A view is a set of albums: the slideshow above shows one. You can also send a view to your Meural
+      Canvas through the Meural cloud, where it becomes a playlist with the photos of its albums, with the same titles and
+      captions. When you add, remove or delete photos in those albums, or change the view's albums, the playlist follows
+      the next time you sync. Only published photos are used unless you tick <em>Include drafts</em>.</p>
+    {% if not connected %}
+      <p class="flash">To send views to Meural as playlists, connect your Meural account in
+        <a href="{{ url_for('settings_meural') }}#account">Settings → Meural</a>. The slideshow works without it.</p>
+    {% endif %}
+    {% if device_error %}<p class="flash error">Couldn't load your Canvas frames: {{ device_error }}</p>{% endif %}
+
+    <ul class="view-list">
+      {% for v in views %}
+        {% set chosen = v.devices.split(',') if v.devices else [] %}
+        {% set total, published = v.photo_count, v.published_count %}
+        <li id="view-{{ v.id }}" class="meural-album {{ 'linked' if v.last_sync }}">
+          <form method="post" action="{{ url_for('meural_view', view_id=v.id) }}">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <div class="card-head">
+              <div>
+                <input name="title" value="{{ v.title }}" aria-label="View name" class="view-title" maxlength="200" required><br>
+                <small class="muted">{{ v.album_ids|length }} album{{ '' if v.album_ids|length == 1 else 's' }} ·
+                  {{ published }} published photo{{ '' if published == 1 else 's' }}{% if total > published %} · {{ total - published }} draft{{ '' if total - published == 1 else 's' }}{% endif %}</small>
+              </div>
+              <span class="badge-inline {{ 'on' if v.last_ok }}">
+                {% if not v.on_meural %}Not synced to Meural{% elif v.last_sync %}{{ 'Synced' if v.last_ok else 'Sync failed' }} {{ v.last_sync[:16].replace('T', ' ') }} UTC{% else %}Not sent to Meural yet{% endif %}
+              </span>
+            </div>
+            {% if v.last_result %}<p class="muted">{{ v.last_result }}</p>{% endif %}
+            {{ album_picks(v.album_ids) }}
+            {{ device_picks(chosen, false) }}
+            <label class="check small"><input type="checkbox" name="include_drafts" value="1" {{ 'checked' if v.include_drafts }}> Include drafts</label>
+            <div class="actions">
+              <button name="action" value="save">Save view</button>
+              <button name="action" value="delete" class="danger" {{ 'disabled' if sync.running }}
+                      onclick="return confirm('Delete this view? Its Meural playlist is deleted, along with the photos no other view uses, and a slideshow of it stops. The albums and photos themselves stay.')">Delete view</button>
+            </div>
+          </form>
+        </li>
+      {% endfor %}
+    </ul>
+    {% if views and connected %}
+      <form method="post" action="{{ url_for('meural_sync_all') }}" class="actions sync-all">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <button class="secondary" {{ 'disabled' if sync.running }}>Sync all views</button>
+      </form>
+    {% endif %}
+
+    <div id="new-view">
+      <h2>New view</h2>
+      {% if albums %}
+        <form method="post" action="{{ url_for('create_view') }}">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <label>Name <input name="title" maxlength="200" required placeholder="e.g. Holidays"></label>
+          {{ album_picks([]) }}
+          {{ device_picks([], true) }}
+          <div class="actions"><button>Create view</button></div>
+        </form>
+      {% else %}
+        <p class="muted">You don't have any albums yet. <a href="{{ url_for('admin') }}#albums">Create one</a> first.</p>
+      {% endif %}
+    </div>
+</section>

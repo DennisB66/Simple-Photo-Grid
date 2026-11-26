@@ -1,12 +1,12 @@
 {% extends "base.html" %}
-{% block title %}Slideshow · {{ site_title }}{% endblock %}
+{% block title %}Views · {{ site_title }}{% endblock %}
 {% block content %}
   <section class="card" id="local">
     <h1>Slideshow <small class="muted">· on your Canvas, without the Meural cloud</small></h1>
     <p class="muted">Simple Photo Grid can also send photos straight to the Canvas over your own network: instantly,
       and without a Meural account. The Canvas doesn't keep these photos. One stays up until the Canvas shows its next
       slide, or until the next photo arrives from here. Use <em>Show on Canvas</em> on a photo on the Manage page, or
-      run a slideshow of an album here.</p>
+      run a slideshow of a view (a set of albums, see <a href="#views">Views</a> below) here.</p>
 
     {% if frames %}
       <p class="muted">{% for f in frames %}<strong>{{ f.name }}</strong> at {{ f.address }}{{ ', ' if not loop.last }}{% endfor %}
@@ -17,10 +17,10 @@
 
     {% if frames %}
       {% if slideshow.running %}
-        {% set showing = albums|selectattr('id', 'equalto', slideshow.album_id)|first %}
+        {% set showing = views|selectattr('id', 'equalto', slideshow.view_id)|first %}
         <div class="slideshow-status" data-running="1">
           <p><span class="badge-inline on">Running</span>
-            <strong>{{ showing.title if showing else 'Album' }}</strong>, a new photo every
+            <strong>{{ showing.title if showing else 'An album' }}</strong>, a new photo every
             {{ dict(intervals)[slideshow.interval] }}{{ ', shuffled' if slideshow.shuffle }}{{ ', drafts included' if slideshow.include_drafts }}.</p>
           {% if slideshow.current %}<p class="muted">Now showing <strong>{{ slideshow.current.title or ('photo ' ~ slideshow.current.id) }}</strong>, sent {{ slideshow.sent_at[11:16] }} UTC.</p>{% endif %}
           {% if slideshow.note %}<p class="muted">{{ slideshow.note }}</p>{% endif %}
@@ -31,12 +31,12 @@
           <button name="action" value="next" class="secondary">Next photo</button>
           <button name="action" value="stop" class="danger">Stop slideshow</button>
         </form>
-      {% elif albums %}
+      {% elif views %}
         <form method="post" action="{{ url_for('meural_local_slideshow') }}" class="slideshow-form">
           <input type="hidden" name="csrf" value="{{ csrf_token() }}">
           <div class="album-picks">
-            <label class="pick">Album
-              <select name="album_id">{% for a in albums %}<option value="{{ a.id }}">{{ a.title }} ({{ a.photo_count }})</option>{% endfor %}</select></label>
+            <label class="pick">View
+              <select name="view_id">{% for v in views %}<option value="{{ v.id }}">{{ v.title }} ({{ v.photo_count }})</option>{% endfor %}</select></label>
             <label class="pick">New photo every
               <select name="interval">{% for secs, label in intervals %}<option value="{{ secs }}" {{ 'selected' if secs == 30 }}>{{ label }}</option>{% endfor %}</select></label>
           </div>
@@ -49,8 +49,10 @@
             in <a href="{{ url_for('settings_meural') }}">Settings → Meural</a>, or pick a time shorter than the Canvas's own slide time.</p>
         </form>
       {% else %}
-        <p class="muted">Create an album first.</p>
+        <p class="muted">Create a view first, under <a href="#new-view">New view</a> below.</p>
       {% endif %}
     {% endif %}
   </section>
+  {% if connected %}{% include "_meural_sync_status.html" %}{% endif %}
+  {% include "_views.html" %}
 {% endblock %}

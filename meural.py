@@ -1,4 +1,4 @@
-"""Meural Canvas (NETGEAR) cloud client and one-way album -> Meural playlist sync.
+"""Meural Canvas (NETGEAR) cloud client and one-way view (set of albums) -> Meural playlist sync.
 
 The Meural cloud API is not officially documented. Endpoints and the login flow
 follow open-source clients (ha-meural, meural-curator). Login goes through
@@ -45,7 +45,7 @@ class AuthError(MeuralError):
 
 
 class PartialSync(MeuralError):
-    """Some photos of an album failed; the result is already recorded."""
+    """Some photos of a view failed; the result is already recorded."""
 
 
 class ChallengeRequired(MeuralError):
@@ -282,7 +282,7 @@ class Meural:
     # galleries (playlists)
     def create_gallery(self, name, taken=()):
         """Create a playlist. If Meural's answer gets lost, look for the playlist it
-        made anyway (same name, not used by another album) before trying again."""
+        made anyway (same name, not used by another view) before trying again."""
         name = name[:100]
         for attempt in range(3):
             try:
@@ -440,21 +440,21 @@ def _now():
 GONE = (403, 404)  # Meural answers 403 "no access" for an item deleted on its side
 
 
-def album_photos(db, album_id, include_drafts):
-    """The album's photos, newest first."""
+def view_photos(db, view_id, include_drafts):
+    """The photos of all albums in the view, newest first."""
     return db.execute(
-        "SELECT p.* FROM photos p JOIN photo_albums pa ON pa.photo_id = p.id "
-        "WHERE pa.album_id = ? AND (p.published = 1 OR ?) "
+        "SELECT DISTINCT p.* FROM photos p JOIN photo_albums pa ON pa.photo_id = p.id "
+        "JOIN publish_view_albums va ON va.album_id = pa.album_id "
+        "WHERE va.view_id = ? AND (p.published = 1 OR ?) "
         "ORDER BY COALESCE(p.published_at, p.created_at) DESC, p.id DESC",
-        (album_id, int(include_drafts))).fetchall()
+        (view_id, int(include_drafts))).fetchall()
 
 
-def sync_album(client, db, album_id, originals_dir, author, log):
-    """Make the album's Meural playlist hold exactly the album's photos."""
-    link = db.execute("SELECT m.*, a.title FROM meural_albums m JOIN albums a ON a.id = m.album_id "
-                      "WHERE m.album_id = ?", (album_id,)).fetchone()
+def sync_view(client, db, view_id, originals_dir, author, log):
+    """Make the view's Meural playlist hold exactly the photos of the view's albums."""
+    link = db.execute("SELECT * FROM publish_views WHERE id = ?", (view_id,)).fetchone()
     if link is None:
-        raise MeuralError("This album isn't set to sync to Meural.")
+        raise MeuralError("This view doesn't exist any more.")
     title = link["title"]
     log(f"“{title}”: checking Meural playlist…")
 
@@ -462,11 +462,11 @@ def sync_album(client, db, album_id, originals_dir, author, log):
     gallery_id = link["gallery_id"]
     if not gallery_id or gallery_id not in galleries:
         taken = {r[0] for r in db.execute(
-            "SELECT gallery_id FROM meural_albums WHERE gallery_id IS NOT NULL")}
+            "SELECT gallery_id FROM publish_views WHERE gallery_id IS NOT NULL")}
         gallery_id = str(client.create_gallery(title, taken))
-        db.execute("DELETE FROM meural_gallery_items WHERE album_id = ?", (album_id,))
-        db.execute("UPDATE meural_albums SET gallery_id = ?, gallery_name = ? WHERE album_id = ?",
-                   (gallery_id, title, album_id))
+        db.execute("DELETE FROM meural_view_items WHERE view_id = ?", (view_id,))
+        db.execute("UPDATE publish_views SET gallery_id = ?, gallery_name = ? WHERE id = ?",
+                   (gallery_id, title, view_id))
         db.commit()
         remote = set()
         log(f"“{title}”: created playlist on Meural.")
@@ -475,18 +475,18 @@ def sync_album(client, db, album_id, originals_dir, author, log):
         if (g.get("name") or "") != title:
             try:
                 client.rename_gallery(gallery_id, title)
-                db.execute("UPDATE meural_albums SET gallery_name = ? WHERE album_id = ?",
-                           (title, album_id))
+                db.execute("UPDATE publish_views SET gallery_name = ? WHERE id = ?",
+                           (title, view_id))
             except MeuralError as e:
                 log(f"“{title}”: couldn't rename playlist ({e}).")
         ids = g.get("itemIds")
         remote = {str(i) for i in ids} if isinstance(ids, list) else None
 
     placed = {r["item_id"] for r in db.execute(
-        "SELECT item_id FROM meural_gallery_items WHERE album_id = ?", (album_id,))}
+        "SELECT item_id FROM meural_view_items WHERE view_id = ?", (view_id,))}
     current = remote if remote is not None else placed
 
-    photos = album_photos(db, album_id, link["include_drafts"])
+    photos = view_photos(db, view_id, link["include_drafts"])
     counts = {"uploaded": 0, "updated": 0, "added": 0}
     wanted, failed = [], []
 
@@ -536,8 +536,8 @@ def sync_album(client, db, album_id, originals_dir, author, log):
                 item_id = upload()  # deleted on Meural's side: upload it again
                 client.add_to_gallery(gallery_id, item_id)
             counts["added"] += 1
-        db.execute("INSERT OR IGNORE INTO meural_gallery_items (album_id, item_id) VALUES (?, ?)",
-                   (album_id, item_id))
+        db.execute("INSERT OR IGNORE INTO meural_view_items (view_id, item_id) VALUES (?, ?)",
+                   (view_id, item_id))
         db.commit()
         return item_id
 
@@ -546,7 +546,7 @@ def sync_album(client, db, album_id, originals_dir, author, log):
             wanted.append(sync_photo(i, p))
         except AuthError:
             raise
-        except (MeuralError, OSError) as e:  # one bad photo shouldn't stop the album
+        except (MeuralError, OSError) as e:  # one bad photo shouldn't stop the view
             failed.append(p)
             log(f"“{title}”: photo {i}/{len(photos)} failed: {e}")
             row = db.execute("SELECT item_id FROM meural_items WHERE photo_id = ?",
@@ -558,8 +558,8 @@ def sync_album(client, db, album_id, originals_dir, author, log):
 
     for item_id in (current | placed) - set(wanted):
         client.remove_from_gallery(gallery_id, item_id)
-        db.execute("DELETE FROM meural_gallery_items WHERE album_id = ? AND item_id = ?",
-                   (album_id, item_id))
+        db.execute("DELETE FROM meural_view_items WHERE view_id = ? AND item_id = ?",
+                   (view_id, item_id))
         db.commit()
         removed += item_id in current
 
@@ -580,8 +580,8 @@ def sync_album(client, db, album_id, originals_dir, author, log):
     if failed:
         summary += (f" · {len(failed)} failed because Meural didn't respond in time. "
                     "Sync again to finish.")
-    db.execute("UPDATE meural_albums SET last_sync = ?, last_result = ?, last_ok = ? "
-               "WHERE album_id = ?", (_now(), summary, int(not failed), album_id))
+    db.execute("UPDATE publish_views SET last_sync = ?, last_result = ?, last_ok = ? "
+               "WHERE id = ?", (_now(), summary, int(not failed), view_id))
     db.commit()
     log(f"“{title}”: {'done' if not failed else 'partly done'}. {summary}")
     if failed:
@@ -590,21 +590,22 @@ def sync_album(client, db, album_id, originals_dir, author, log):
 
 
 def cleanup_items(client, db, log):
-    """Delete Meural artworks we uploaded that no synced album needs any more."""
+    """Delete Meural artworks we uploaded that no view needs any more."""
     keep = {r[0] for r in db.execute(
         "SELECT DISTINCT p.id FROM photos p JOIN photo_albums pa ON pa.photo_id = p.id "
-        "JOIN meural_albums m ON m.album_id = pa.album_id "
-        "WHERE p.published = 1 OR m.include_drafts = 1")}
+        "JOIN publish_view_albums va ON va.album_id = pa.album_id "
+        "JOIN publish_views v ON v.id = va.view_id "
+        "WHERE v.on_meural = 1 AND (p.published = 1 OR v.include_drafts = 1)")}
     stale = [r for r in db.execute("SELECT * FROM meural_items") if r["photo_id"] not in keep]
     for r in stale:
         client.delete_item(r["item_id"])
         db.execute("DELETE FROM meural_items WHERE photo_id = ?", (r["photo_id"],))
-        db.execute("DELETE FROM meural_gallery_items WHERE item_id = ?", (r["item_id"],))
+        db.execute("DELETE FROM meural_view_items WHERE item_id = ?", (r["item_id"],))
         db.commit()
     if stale:
         n = len(stale)
         log(f"Removed {n} photo{'' if n == 1 else 's'} from your Meural library that "
-            f"{'is' if n == 1 else 'are'} no longer in a synced album.")
+            f"{'is' if n == 1 else 'are'} no longer in a view.")
 
 
 def local_leftovers(ip):
@@ -791,7 +792,7 @@ def show_on_frames(frames, jpeg, skip_sleeping=False):
 
 
 class LocalSlideshow:
-    """Shows the photos of one album on the frames, one every `interval` seconds, over the
+    """Shows the photos of one view on the frames, one every `interval` seconds, over the
     local network. Frames that are asleep are skipped (they aren't woken up)."""
 
     def __init__(self, connect, originals_dir, frames, save):
@@ -802,7 +803,7 @@ class LocalSlideshow:
         self.state = {"running": False}
 
     def start(self, config):
-        """config: {"album_id", "interval", "shuffle", "include_drafts"}"""
+        """config: {"view_id", "interval", "shuffle", "include_drafts"}"""
         with self._lock:
             if self._stop:
                 self._stop.set(); self._wake.set()
@@ -827,12 +828,20 @@ class LocalSlideshow:
 
     def _photos(self, config):
         db = self.connect()
+        drafts = 1 if config.get("include_drafts") else 0
         try:
+            if "view_id" not in config:  # a slideshow started before views (one album)
+                return db.execute(
+                    "SELECT p.id, p.filename, p.title FROM photos p "
+                    "JOIN photo_albums pa ON pa.photo_id = p.id "
+                    "WHERE pa.album_id = ? AND (p.published = 1 OR ?) ORDER BY p.id",
+                    (config["album_id"], drafts)).fetchall()
             return db.execute(
-                "SELECT p.id, p.filename, p.title FROM photos p "
+                "SELECT DISTINCT p.id, p.filename, p.title FROM photos p "
                 "JOIN photo_albums pa ON pa.photo_id = p.id "
-                "WHERE pa.album_id = ? AND (p.published = 1 OR ?) ORDER BY p.id",
-                (config["album_id"], 1 if config.get("include_drafts") else 0)).fetchall()
+                "JOIN publish_view_albums va ON va.album_id = pa.album_id "
+                "WHERE va.view_id = ? AND (p.published = 1 OR ?) ORDER BY p.id",
+                (config["view_id"], drafts)).fetchall()
         finally:
             db.close()
 
@@ -843,7 +852,7 @@ class LocalSlideshow:
             try:
                 photos = {p["id"]: p for p in self._photos(config)}
                 if not photos:
-                    raise MeuralError("The album has no photos to show"
+                    raise MeuralError("The view has no photos to show"
                                       + ("" if config.get("include_drafts") else " (only published photos are shown)") + ".")
                 if config.get("shuffle"):
                     queue = [i for i in queue if i in photos]

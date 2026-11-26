@@ -6,7 +6,7 @@
     <h1>Meural</h1>
     {% if meural_enabled %}
       <h2 id="account">Meural Account</h2>
-      <p class="muted">Needed to sync albums as playlists, which goes through the Meural cloud. Showing photos on a Canvas
+      <p class="muted">Needed to publish views (sets of albums) as playlists, which goes through the Meural cloud. Showing photos on a Canvas
         on your network (Meural Local IP, below) works without it.</p>
       {% if meural_connected %}
         <div class="actions canvas-actions">
@@ -16,7 +16,7 @@
             <button form="canvas-clear" class="danger" {{ 'disabled' if meural_running }}
                     onclick="return confirm('Remove ALL photos and playlists from your Canvas, including ones that did not come from Simple Photo Grid?
 
-Nothing is deleted from your Meural library, and synced albums stop being sent to the Canvas. You can undo this afterwards.')">Remove all photos from Canvas</button>
+Nothing is deleted from your Meural library, and views stop being sent to the Canvas. You can undo this afterwards.')">Remove all photos from Canvas</button>
             {% if cleared %}
               {% set n = namespace(items=0, galleries=0) %}
               {% for v in cleared.removed.values() %}{% set n.items = n.items + v['items']|length %}{% set n.galleries = n.galleries + v['galleries']|length %}{% endfor %}
@@ -65,7 +65,7 @@ Nothing is deleted from your Meural library, and synced albums stop being sent t
       <h2 id="local">Meural Local IP</h2>
       {# first button of the settings form in the page, so Enter in the address field saves (and doesn't "find") #}
       <button form="meural-settings" class="enter-saves" tabindex="-1" aria-hidden="true">Save settings</button>
-      <p class="muted">For <em>Show on Canvas</em> and the <em>Slideshow</em> page. Photos go straight to the Canvas
+      <p class="muted">For <em>Show on Canvas</em> and the slideshow on the <em>Views</em> page. Photos go straight to the Canvas
         over your own network, without the Meural cloud. The address is under the Canvas's settings, or in your router.</p>
       <div class="local-frames">
         <label>Canvas address{{ 'es' if frames|length > 1 }} <small class="muted">· e.g. 192.168.1.20; separate several with commas</small>
@@ -84,9 +84,9 @@ Nothing is deleted from your Meural library, and synced albums stop being sent t
         <input type="checkbox" name="meural_enabled" value="1" {{ 'checked' if meural_enabled }}>
         <span>
           <strong>Meural Canvas integration</strong><br>
-          <small class="muted">Sync albums to playlists on a Meural Canvas. When it's off, the Publish page and Meural links are
+          <small class="muted">Publish views (sets of albums) as playlists on a Meural Canvas. When it's off, the Views page and Meural links are
             hidden and nothing is sent to Meural. Your Meural login and sync settings are kept, and what's already on
-            the Canvas stays there.</small>{% if meural_connected and meural_enabled %}<br><small class="muted"><a href="{{ url_for('admin_meural') }}">Open the Publish page</a>.</small>{% endif %}
+            the Canvas stays there.</small>{% if meural_connected and meural_enabled %}<br><small class="muted"><a href="{{ url_for('meural_slideshow') }}#views">Open the views</a>.</small>{% endif %}
         </span>
       </label>
       {% if meural_running %}<p class="flash error">A Meural sync is running. It finishes even if you switch the integration off.</p>{% endif %}

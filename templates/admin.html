@@ -23,21 +23,43 @@
         <label>Description <textarea name="description" rows="2" maxlength="2000">{{ album.description }}</textarea></label>
         <div class="actions">
           <button name="action" value="save">Save album</button>
-          <a class="button secondary-link" href="{{ url_for('album_page', album_id=album.id) }}">View album page</a>
-          {% if meural_on %}<a class="button secondary-link" href="{{ url_for('admin_meural') }}#album-{{ album.id }}">Meural…</a>{% endif %}
-          {% if album.photo_count %}
-            <button class="danger" disabled title="Move or delete its photos first">Delete album</button>
+          <a class="button" href="{{ url_for('album_page', album_id=album.id) }}">View Album</a>
+          {% if meural_connected %}
+            {% if meural_view and meural_view.on_meural and meural_view.last_sync %}
+              <button form="album-meural" name="action" value="sync" class="{{ 'synced' if meural_view.last_ok else 'secondary' }}" {{ 'disabled' if sync.running }}
+                      title="{{ 'Synced' if meural_view.last_ok else 'The last sync failed' }}. Update the album's playlist on your Meural Canvas">Resync with Meural</button>
+              <button form="album-meural" name="action" value="unsync" class="danger" {{ 'disabled' if sync.running }}
+                      onclick="return confirm('Stop syncing this album to Meural? Its playlist is deleted from the Canvas, along with the photos no other view uses. The album and its photos stay here.')"
+                      title="Delete the album's playlist from your Meural Canvas">Unsync from Meural</button>
+            {% else %}
+              <button form="album-meural" name="action" value="sync" {{ 'disabled' if sync.running or not album.photo_count }}
+                      title="Upload this album to your Meural Canvas as a playlist">Sync with Meural</button>
+            {% endif %}
+          {% endif %}
+          {% if album_synced %}
+            <button class="danger" disabled title="Synced with Meural: unsync it from Meural first">Delete album</button>
           {% else %}
             <button name="action" value="delete" class="danger"
-                    onclick="return confirm('Delete this empty album?')">Delete album</button>
+                    onclick="return confirm({{ ("Delete this album and its " ~ album.photo_count ~ (" photo" if album.photo_count == 1 else " photos") ~ "? This can't be undone." if album.photo_count else "Delete this empty album?")|tojson|forceescape }})">Delete album</button>
           {% endif %}
         </div>
         <small class="muted">
-          {% if album.photo_count %}Only empty albums can be deleted. {% endif %}
+          {% if album_synced %}Synced with Meural, so it can't be deleted until you unsync it. {% endif %}
           {% if album.published_count %}Public: {{ album.published_count }} of {{ album.photo_count }} photos are published.
           {% else %}Not public yet. An album appears on the site once at least one of its photos is published.{% endif %}
         </small>
       </form>
+      {% if meural_connected %}
+        <form id="album-meural" method="post" action="{{ url_for('meural_send_album', album_id=album.id) }}" hidden>
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        </form>
+        {% if meural_view and meural_view.on_meural and meural_view.last_sync %}
+          <p class="muted small-note">On Meural as playlist “{{ meural_view.title }}”:
+            {{ 'synced' if meural_view.last_ok else 'sync failed' }} {{ meural_view.last_sync[:16].replace('T', ' ') }} UTC
+            {%- if meural_view.last_result %} · {{ meural_view.last_result }}{% endif %}.</p>
+        {% endif %}
+        {% if sync.running %}{% include "_meural_sync_status.html" %}{% endif %}
+      {% endif %}
     {% endif %}
   </section>
 

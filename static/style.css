@@ -31,10 +31,11 @@ h2 small, .muted { color: var(--muted); font-weight: normal; font-size: .85em; }
 .topbar nav a { color: var(--fg); text-decoration: none; }
 form.inline { display: inline; margin: 0; }
 
-button, .button { font: inherit; padding: .5rem 1rem; border-radius: 6px; border: 1px solid transparent;
+button, .button { font: inherit; font-size: .85rem; line-height: 1.4; padding: .3rem .7rem; border-radius: 6px; border: 1px solid transparent;
                   background: var(--accent); color: #fff; cursor: pointer; text-decoration: none; display: inline-block; }
 button.secondary { background: transparent; color: var(--fg); border-color: var(--line); }
 button.danger { background: transparent; color: var(--danger); border-color: var(--line); }
+button.synced { background: var(--ok); color: #fff; }  /* e.g. Resync after a sync that went well */
 button.link { background: none; border: 0; padding: 0; color: var(--fg); }
 button:disabled { opacity: .5; cursor: default; }
 input, textarea { font: inherit; width: 100%; padding: .5rem .6rem; border: 1px solid var(--line);
@@ -112,7 +113,6 @@ progress { width: 100%; }
 .admin-list form { flex: 1; display: flex; flex-direction: column; gap: .4rem; min-width: 0; }
 .admin-list input, .admin-list textarea { padding: .35rem .5rem; font-size: .9rem; }
 .actions { display: flex; gap: .4rem; flex-wrap: wrap; }
-.actions button { padding: .3rem .7rem; font-size: .85rem; }
 .badge.cover { left: auto; right: 4px; background: var(--accent); }
 
 /* albums */
@@ -139,7 +139,7 @@ progress { width: 100%; }
 .chip.active small { color: #fff; opacity: .8; }
 .new-album { display: flex; gap: .4rem; margin-left: auto; }
 .new-album input { width: 13rem; padding: .3rem .6rem; }
-.new-album button { padding: .3rem .8rem; font-size: .9rem; white-space: nowrap; }
+.new-album button { white-space: nowrap; }
 .album-edit { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: .25rem; }
 .album-edit label { margin: .6rem 0; }
 .button.secondary-link { background: transparent; color: var(--fg); border-color: var(--line);
@@ -163,10 +163,8 @@ label.pick input { width: auto; margin: 0; }
 /* meural */
 .meural-account { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
 .meural-login { max-width: 380px; }
-button.small, .actions button.small { padding: .25rem .7rem; font-size: .85rem; }
 .meural-album .card-head { align-items: center; }
 .meural-album .card-head > div { flex: 1; }
-.meural-album:not(.linked) { opacity: .85; }
 .meural-album .album-picks label.check { margin: 0; }
 label.check.small { font-size: .85rem; margin: .5rem 0; }
 .sync-log { margin: 0; padding-left: 1.2rem; font-size: .85rem; color: var(--muted); }
@@ -174,7 +172,7 @@ label.check.small { font-size: .85rem; margin: .5rem 0; }
 .canvas-actions { align-items: center; margin-top: .5rem; }
 .move-to { display: flex; gap: .4rem; align-items: center; }
 .move-to select { font: inherit; font-size: .85rem; padding: .25rem .4rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); min-width: 0; flex: 1; }
-.move-to button { padding: .3rem .7rem; font-size: .85rem; white-space: nowrap; }
+.move-to button { white-space: nowrap; }
 .settings { max-width: 640px; }
 .settings h2 { font-size: 1rem; margin: 1rem 0 .25rem; }
 label.switch-row { display: flex; gap: .75rem; align-items: flex-start; }
@@ -217,3 +215,12 @@ button.toggle .knob::after { content: ""; position: absolute; top: .15rem; left:
                              border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.3); transition: transform .15s; }
 button.toggle[aria-pressed="true"] .knob { background: var(--ok); }
 button.toggle[aria-pressed="true"] .knob::after { transform: translateX(.9rem); }
+.meural-album input.view-title { font-weight: 600; max-width: 26rem; padding: .3rem .5rem; margin-bottom: .2rem; }
+/* Views: one card like the slideshow; each view and "New view" separated by a line */
+.view-list { list-style: none; padding: 0; margin: 0; }
+.view-list > li, #new-view { border-top: 1px solid var(--line); padding: 1rem 0; }
+.view-list > li:last-child { padding-bottom: .5rem; }
+#views .sync-all { margin: 0 0 1rem; }
+#new-view { padding-bottom: 0; }
+#new-view h2 { font-size: 1rem; margin: 0 0 .5rem; }
+#new-view label:not(.check) { max-width: 26rem; display: block; }
