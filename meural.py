@@ -10,6 +10,8 @@ import base64
 import io
 import json
 import os
+import random
+import re
 import threading
 import time
 import uuid
@@ -415,8 +417,8 @@ def device_name(d):
 
 # ---------------------------------------------------------------------- sync
 
-def prepare_jpeg(path):
-    """The original, upright, as an sRGB JPEG no larger than UPLOAD_MAX_EDGE."""
+def prepare_jpeg(path, max_edge=UPLOAD_MAX_EDGE):
+    """The original, upright, as an sRGB JPEG no larger than max_edge."""
     with Image.open(path) as img:
         img.seek(0)
         img = ImageOps.exif_transpose(img)
@@ -425,7 +427,7 @@ def prepare_jpeg(path):
             img = Image.new("RGB", rgba.size, "black")
             img.paste(rgba, mask=rgba.split()[3])
         img = img.convert("RGB")
-        img.thumbnail((UPLOAD_MAX_EDGE, UPLOAD_MAX_EDGE), Image.LANCZOS)
+        img.thumbnail((max_edge, max_edge), Image.LANCZOS)
         buf = io.BytesIO()
         img.save(buf, "JPEG", quality=92, optimize=True)
         return buf.getvalue()
@@ -726,3 +728,148 @@ class SyncRunner:
 
         threading.Thread(target=run, daemon=True, name="meural-sync").start()
         return True
+
+
+# ---------------------------------------------------------------------- local network
+# The Canvas has its own API on the local network (http://<ip>/remote/), without any
+# login. It can't manage playlists, but "postcard" shows a photo straight away, without
+# the Meural cloud. The frame doesn't keep it: its own slideshow takes over at its next
+# slide, unless another photo is sent first.
+
+LOCAL_MAX_EDGE = 1920  # the Canvas II panel is 1920x1080
+ADDRESS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]*(:\d{1,5})?$")
+
+
+def valid_address(address):
+    return bool(ADDRESS_RE.match(address or ""))
+
+
+def _local(address, path, method="GET", timeout=(5, 20), **kw):
+    if not valid_address(address):
+        raise MeuralError(f"{address!r} isn't a network address.")
+    try:
+        r = requests.request(method, f"http://{address}/remote/{path}", timeout=timeout, **kw)
+        data = r.json()
+    except requests.RequestException as e:
+        raise MeuralError(f"Can't reach the Canvas at {address}: {e.__class__.__name__}")
+    except ValueError:
+        raise MeuralError(f"{address} answered, but doesn't look like a Meural Canvas.")
+    if not r.ok or data.get("status") != "pass":
+        raise MeuralError(f"The Canvas at {address} refused: {data.get('response') or r.status_code}")
+    return data.get("response")
+
+
+def identify_frame(address):
+    """{"address", "name", "frame_id", "version"} of the Canvas at address."""
+    info = _local(address, "identify/") or {}
+    return {"address": address, "name": info.get("name") or info.get("alias") or address,
+            "frame_id": str(info.get("frame_id") or ""), "version": info.get("version") or ""}
+
+
+def frame_sleeping(address):
+    return _local(address, "control_check/sleep/") is True
+
+
+def send_postcard(address, jpeg):
+    _local(address, "postcard/", method="POST", timeout=(5, 60),
+           files={"photo": ("photo.jpg", jpeg, "image/jpeg")})
+
+
+def show_on_frames(frames, jpeg, skip_sleeping=False):
+    """Show jpeg on every frame. Returns (names shown on, names asleep, errors)."""
+    shown, asleep, errors = [], [], []
+    for f in frames:
+        try:
+            if skip_sleeping and frame_sleeping(f["address"]):
+                asleep.append(f["name"])
+                continue
+            send_postcard(f["address"], jpeg)
+            shown.append(f["name"])
+        except MeuralError as e:
+            errors.append(str(e))
+    return shown, asleep, errors
+
+
+class LocalSlideshow:
+    """Shows the photos of one album on the frames, one every `interval` seconds, over the
+    local network. Frames that are asleep are skipped (they aren't woken up)."""
+
+    def __init__(self, connect, originals_dir, frames, save):
+        self.connect, self.originals_dir = connect, originals_dir
+        self.frames, self.save = frames, save  # frames() -> [frame]; save(config or None)
+        self._lock = threading.Lock()
+        self._stop = self._wake = None
+        self.state = {"running": False}
+
+    def start(self, config):
+        """config: {"album_id", "interval", "shuffle", "include_drafts"}"""
+        with self._lock:
+            if self._stop:
+                self._stop.set(); self._wake.set()
+            self._stop, self._wake = threading.Event(), threading.Event()
+            self.state = {"running": True, **config, "current": None, "sent_at": None,
+                          "error": None, "note": None}
+            self.save(config)
+            threading.Thread(target=self._run, args=(dict(config), self._stop, self._wake),
+                             daemon=True, name="canvas-slideshow").start()
+
+    def stop(self):
+        with self._lock:
+            if self._stop:
+                self._stop.set(); self._wake.set()
+            self._stop = self._wake = None
+            self.state = {"running": False}
+            self.save(None)
+
+    def next(self):
+        if self._wake:
+            self._wake.set()
+
+    def _photos(self, config):
+        db = self.connect()
+        try:
+            return db.execute(
+                "SELECT p.id, p.filename, p.title FROM photos p "
+                "JOIN photo_albums pa ON pa.photo_id = p.id "
+                "WHERE pa.album_id = ? AND (p.published = 1 OR ?) ORDER BY p.id",
+                (config["album_id"], 1 if config.get("include_drafts") else 0)).fetchall()
+        finally:
+            db.close()
+
+    def _run(self, config, stop, wake):
+        last, queue = None, []
+        while not stop.is_set():
+            state = self.state
+            try:
+                photos = {p["id"]: p for p in self._photos(config)}
+                if not photos:
+                    raise MeuralError("The album has no photos to show"
+                                      + ("" if config.get("include_drafts") else " (only published photos are shown)") + ".")
+                if config.get("shuffle"):
+                    queue = [i for i in queue if i in photos]
+                    if not queue:
+                        queue = list(photos)
+                        random.shuffle(queue)
+                        if len(queue) > 1 and queue[0] == last:
+                            queue.append(queue.pop(0))
+                    pick = queue.pop(0)
+                else:
+                    later = [i for i in photos if last is None or i > last]
+                    pick = later[0] if later else next(iter(photos))
+                photo = photos[pick]
+                frames = self.frames()
+                if not frames:
+                    raise MeuralError("No Canvas addresses are set.")
+                jpeg = prepare_jpeg(self.originals_dir() / photo["filename"], LOCAL_MAX_EDGE)
+                shown, asleep, errors = show_on_frames(frames, jpeg, skip_sleeping=True)
+                if stop.is_set():
+                    break
+                last = pick
+                if shown:
+                    state.update(current={"id": photo["id"], "title": photo["title"]}, sent_at=_now())
+                state["note"] = (f"Asleep, so skipped: {', '.join(asleep)}." if asleep else None)
+                state["error"] = " ".join(errors) or None
+            except (MeuralError, OSError) as e:
+                state["error"] = str(e)
+            wake.wait(config["interval"])
+            wake.clear()

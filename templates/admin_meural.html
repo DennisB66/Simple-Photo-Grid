@@ -1,76 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Meural · {{ site_title }}{% endblock %}
 {% block content %}
-  <section class="card">
-    <h1>Meural Canvas</h1>
-    <p class="muted">Send albums to your Meural Canvas. Each synced album becomes a playlist on the Canvas with the
-      same photos, titles and captions. When you add, remove or delete photos in the album, the playlist follows the next
-      time you sync. Only published photos are sent unless you tick <em>Include drafts</em>.</p>
-
-    {% if connected %}
-      <div class="meural-account">
-        <span class="badge-inline on">Connected</span>
-        <span>{{ account }}</span>
-        <form method="post" action="{{ url_for('meural_disconnect') }}" class="inline">
-          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-          <button class="secondary small" onclick="return confirm('Disconnect from Meural? Your playlists stay on Meural.')">Disconnect</button>
-        </form>
-      </div>
-      {% if device_error %}
-        <p class="flash error">Couldn't load your Canvas frames: {{ device_error }}</p>
-      {% elif not devices %}
-        <p class="muted">No Canvas frames found on this account. You can still sync playlists and pick them in the Meural app.</p>
-      {% else %}
-        <p class="muted">Frames: {% for d in devices %}<strong>{{ device_name(d) }}</strong>{{ ', ' if not loop.last }}{% endfor %}</p>
-      {% endif %}
-      {% if devices %}
-        <div class="actions canvas-actions">
-          <form method="post" action="{{ url_for('meural_clear') }}" class="inline">
-            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-            <button class="danger" {{ 'disabled' if sync.running }}
-                    onclick="return confirm('Remove ALL photos and playlists from your Canvas, including ones that did not come from Simple Photo Grid?
-
-Nothing is deleted from your Meural library, and synced albums stop being sent to the Canvas. You can undo this afterwards.')">Remove all photos from Canvas</button>
-          </form>
-          {% if cleared %}
-            <form method="post" action="{{ url_for('meural_restore') }}" class="inline">
-              <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-              {% set n = namespace(items=0, galleries=0) %}
-              {% for v in cleared.removed.values() %}{% set n.items = n.items + v['items']|length %}{% set n.galleries = n.galleries + v['galleries']|length %}{% endfor %}
-              <button class="secondary" {{ 'disabled' if sync.running }}>Undo: put back {{ n.items }} photo{{ '' if n.items == 1 else 's' }}{% if n.galleries %} and {{ n.galleries }} playlist{{ '' if n.galleries == 1 else 's' }}{% endif %}</button>
-            </form>
-            <small class="muted">Cleared {{ cleared.at[:16].replace('T', ' ') }} UTC</small>
-          {% endif %}
-        </div>
-      {% endif %}
-    {% elif pending %}
-      <form method="post" action="{{ url_for('meural_verify') }}" class="meural-login">
-        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-        <p>{{ pending }} Enter it below.</p>
-        <label>Verification code <input name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus></label>
-        <button>Verify</button>
-      </form>
-    {% else %}
-      <form method="post" action="{{ url_for('meural_connect') }}" class="meural-login">
-        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-        <p>Log in with the account you use in the Meural app (a NETGEAR account). Your password is only used to log in;
-          it isn't stored here.</p>
-        <label>E-mail <input type="email" name="email" autocomplete="username" required></label>
-        <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
-        <button>Connect</button>
-      </form>
-    {% endif %}
-  </section>
-
   {% if connected %}
-    <section class="card" id="sync-status" data-running="{{ '1' if sync.running else '' }}"
-             {% if not sync.job %}hidden{% endif %}>
-      <h2 class="status-title">{% if sync.running %}Syncing {{ sync.job }}…{% elif sync.error %}Sync stopped{% else %}Last sync finished{% endif %}</h2>
-      <ol class="sync-log">{% for line in sync.log[-12:] %}<li>{{ line }}</li>{% endfor %}</ol>
-    </section>
+    {% include "_meural_sync_status.html" %}
 
     <div class="album-bar">
-      <h2>Albums</h2>
+      <h1>Meural albums</h1>
       {% if links %}
         <form method="post" action="{{ url_for('meural_sync_all') }}" class="new-album">
           <input type="hidden" name="csrf" value="{{ csrf_token() }}">
@@ -78,6 +13,9 @@ Nothing is deleted from your Meural library, and synced albums stop being sent t
         </form>
       {% endif %}
     </div>
+    <p class="muted">Send albums to your Meural Canvas. Each synced album becomes a playlist on the Canvas with the
+      same photos, titles and captions. When you add, remove or delete photos in the album, the playlist follows the next
+      time you sync. Only published photos are sent unless you tick <em>Include drafts</em>.</p>
     {% if not albums %}<p class="muted">You don't have any albums yet. <a href="{{ url_for('admin') }}#albums">Create one</a> first.</p>{% endif %}
 
     <ul class="card-list">
@@ -122,26 +60,11 @@ Nothing is deleted from your Meural library, and synced albums stop being sent t
         </li>
       {% endfor %}
     </ul>
+  {% else %}
+    <section class="card">
+      <h1>Meural albums</h1>
+      <p class="muted">Connect your Meural account in <a href="{{ url_for('settings_meural') }}#account">Settings → Meural</a>
+        to send albums to your Canvas as playlists.</p>
+    </section>
   {% endif %}
-{% endblock %}
-
-{% block scripts %}
-<script>
-(function () {
-  const box = document.getElementById('sync-status');
-  if (!box || !box.dataset.running) return;
-  const url = {{ url_for('meural_status')|tojson }};
-  const title = box.querySelector('.status-title'), log = box.querySelector('.sync-log');
-  async function poll() {
-    try {
-      const s = await (await fetch(url, {cache: 'no-store'})).json();
-      log.replaceChildren(...s.log.slice(-12).map(t => Object.assign(document.createElement('li'), {textContent: t})));
-      if (!s.running) { location.reload(); return; }
-      title.textContent = 'Syncing ' + s.job + '…';
-    } catch (e) { /* keep trying */ }
-    setTimeout(poll, 1500);
-  }
-  setTimeout(poll, 1000);
-})();
-</script>
 {% endblock %}

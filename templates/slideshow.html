@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Slideshow · {{ site_title }}{% endblock %}
+{% block content %}
+  <section class="card" id="local">
+    <h1>Slideshow <small class="muted">· on your Canvas, without the Meural cloud</small></h1>
+    <p class="muted">Simple Photo Grid can also send photos straight to the Canvas over your own network: instantly,
+      and without a Meural account. The Canvas doesn't keep these photos. One stays up until the Canvas shows its next
+      slide, or until the next photo arrives from here. Use <em>Show on Canvas</em> on a photo on the Manage page, or
+      run a slideshow of an album here.</p>
+
+    {% if frames %}
+      <p class="muted">{% for f in frames %}<strong>{{ f.name }}</strong> at {{ f.address }}{{ ', ' if not loop.last }}{% endfor %}
+        · <a href="{{ url_for('settings_meural') }}#local">Change in Settings</a></p>
+    {% else %}
+      <p class="muted">First add your Canvas's network address in <a href="{{ url_for('settings_meural') }}#local">Settings → Meural</a>.</p>
+    {% endif %}
+
+    {% if frames %}
+      {% if slideshow.running %}
+        {% set showing = albums|selectattr('id', 'equalto', slideshow.album_id)|first %}
+        <div class="slideshow-status" data-running="1">
+          <p><span class="badge-inline on">Running</span>
+            <strong>{{ showing.title if showing else 'Album' }}</strong>, a new photo every
+            {{ dict(intervals)[slideshow.interval] }}{{ ', shuffled' if slideshow.shuffle }}{{ ', drafts included' if slideshow.include_drafts }}.</p>
+          {% if slideshow.current %}<p class="muted">Now showing <strong>{{ slideshow.current.title or ('photo ' ~ slideshow.current.id) }}</strong>, sent {{ slideshow.sent_at[11:16] }} UTC.</p>{% endif %}
+          {% if slideshow.note %}<p class="muted">{{ slideshow.note }}</p>{% endif %}
+          {% if slideshow.error %}<p class="flash error">{{ slideshow.error }}</p>{% endif %}
+        </div>
+        <form method="post" action="{{ url_for('meural_local_slideshow') }}" class="actions">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <button name="action" value="next" class="secondary">Next photo</button>
+          <button name="action" value="stop" class="danger">Stop slideshow</button>
+        </form>
+      {% elif albums %}
+        <form method="post" action="{{ url_for('meural_local_slideshow') }}" class="slideshow-form">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <div class="album-picks">
+            <label class="pick">Album
+              <select name="album_id">{% for a in albums %}<option value="{{ a.id }}">{{ a.title }} ({{ a.photo_count }})</option>{% endfor %}</select></label>
+            <label class="pick">New photo every
+              <select name="interval">{% for secs, label in intervals %}<option value="{{ secs }}" {{ 'selected' if secs == 30 }}>{{ label }}</option>{% endfor %}</select></label>
+          </div>
+          <label class="check small"><input type="checkbox" name="shuffle" value="1"> Shuffle</label>
+          <label class="check small"><input type="checkbox" name="include_drafts" value="1"> Include drafts</label>
+          <div class="actions"><button name="action" value="start">Start slideshow</button></div>
+          <p class="muted">The slideshow keeps running while Simple Photo Grid runs, also after a restart. A Canvas that's
+            asleep is skipped, not woken up. The Canvas's own playlists keep playing in between, and can show before the
+            next photo arrives from here. To show only this slideshow, remove them with <em>Remove all photos from Canvas</em>
+            in <a href="{{ url_for('settings_meural') }}">Settings → Meural</a>, or pick a time shorter than the Canvas's own slide time.</p>
+        </form>
+      {% else %}
+        <p class="muted">Create an album first.</p>
+      {% endif %}
+    {% endif %}
+  </section>
+{% endblock %}

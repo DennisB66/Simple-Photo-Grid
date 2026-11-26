@@ -1,6 +1,7 @@
 """Simple Photo Grid - a small self-hosted server to upload photos and publish them."""
 
 import json
+import re
 import os
 import secrets
 import shutil
@@ -24,7 +25,7 @@ import requests
 import meural
 import updater
 
-APP_VERSION = "0.4.1"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.5"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -290,7 +291,9 @@ def meural_switch():
 def inject_globals():
     return {"csrf_token": csrf_token, "is_admin": is_admin(),
             "site_title": app.config["SITE_TITLE"],
-            "meural_on": is_admin() and meural_enabled(), "theme": site_theme()}
+            "meural_on": is_admin() and meural_enabled(), "theme": site_theme(),
+            "canvas_on": is_admin() and meural_enabled() and bool(get_setting("canvas_frames")
+                                                                 not in (None, "[]"))}
 
 
 THEMES = ("auto", "light", "dark")
@@ -582,6 +585,20 @@ def update_photo(photo_id):
                     request.form.get("caption", "")[:2000], photo_id))
     if action == "save":
         flash("Saved.", "ok")
+    elif action == "canvas":
+        frames = canvas_frames(db) if meural_enabled() else []
+        if not frames:
+            flash("Add your Canvas's address first, under Settings → Meural (Meural Local IP).", "error")
+        else:
+            try:
+                jpeg = meural.prepare_jpeg(ORIGINALS_DIR / photo["filename"], meural.LOCAL_MAX_EDGE)
+                shown, _, errors = meural.show_on_frames(frames, jpeg)
+            except OSError as e:
+                shown, errors = [], [f"Can't read the photo file: {e}"]
+            if shown:
+                flash(f"Showing on {', '.join(shown)}.", "ok")
+            for e in errors:
+                flash(e, "error")
     elif action == "move":
         target = album_from_form("move_to")
         if target is None:
@@ -700,15 +717,53 @@ def settings_appearance():
 @login_required
 def settings_meural():
     if request.method == "POST":
-        on = request.form.get("meural_enabled") == "1"
+        was_on, on = meural_enabled(), request.form.get("meural_enabled") == "1"
         set_setting("meural_enabled", "1" if on else "0")
-        flash("Meural integration switched on." if on else
-              "Meural integration switched off. Your Meural login and sync settings are kept "
-              "for when you switch it back on.", "ok")
+        if not on and CANVAS_SLIDESHOW.state["running"]:
+            CANVAS_SLIDESHOW.stop()
+        if on != was_on:
+            flash("Meural integration switched on." if on else
+                  "Meural integration switched off. Your Meural login and sync settings are kept "
+                  "for when you switch it back on.", "ok")
+        frames_changed = False
+        if on and request.form.get("action") == "find":
+            addresses = addresses_from_account()
+            frames_changed = addresses is not None and update_canvas_frames(addresses)
+        elif on and "addresses" in request.form:
+            addresses = [a.strip() for a in re.split(r"[,\s]+", request.form["addresses"]) if a.strip()]
+            if addresses != [f["address"] for f in canvas_frames(get_db())]:
+                frames_changed = update_canvas_frames(addresses)
+        if on == was_on and not frames_changed and not get_flashed_messages_peek():
+            flash("Settings saved.", "ok")
         return redirect(url_for("settings_meural"))
     return render_template("settings_meural.html", meural_enabled=meural_enabled(),
                            meural_connected=get_setting("meural_auth") is not None,
-                           meural_running=MEURAL_SYNC.state["running"])
+                           meural_running=MEURAL_SYNC.state["running"],
+                           account=get_setting("meural_account"), pending=meural_pending_message(),
+                           frames=canvas_frames(get_db()), sync=MEURAL_SYNC.state,
+                           cleared=json.loads(get_setting("meural_cleared") or "null"),
+                           device_name=meural.device_name, **cloud_devices())
+
+
+def cloud_devices():
+    """{"devices", "device_error"}: the frames on the connected Meural account."""
+    client = meural_client(get_db()) if meural_enabled() else None
+    if client is None:
+        return {"devices": [], "device_error": None}
+    try:
+        return {"devices": client.devices(), "device_error": None}
+    except meural.MeuralError as e:
+        return {"devices": [], "device_error": str(e)}
+
+
+def meural_pending_message():
+    """The question of a Meural login waiting for a verification code, if any."""
+    pending = session.get("meural_pending")
+    if pending and (pending not in MEURAL_PENDING or MEURAL_PENDING[pending][1] < time.time()):
+        MEURAL_PENDING.pop(pending, None)
+        session.pop("meural_pending", None)
+        pending = None
+    return MEURAL_PENDING[pending][0]["message"] if pending else None
 
 
 def folder_usage(folder):
@@ -814,6 +869,49 @@ MEURAL_SYNC = meural.SyncRunner()
 MEURAL_PENDING = {}  # login waiting for a verification code: key -> (state, expires)
 
 
+def canvas_frames(db=None):
+    """Frames reached over the local network: [{"address", "name", ...}]."""
+    own = db is None
+    db = db or connect_db()
+    try:
+        return json.loads(db_setting(db, "canvas_frames") or "[]")
+    except ValueError:
+        return []
+    finally:
+        if own:
+            db.close()
+
+
+def save_slideshow(config):
+    db = connect_db()
+    try:
+        db_set_setting(db, "canvas_slideshow", json.dumps(config) if config else None)
+    finally:
+        db.close()
+
+
+CANVAS_SLIDESHOW = meural.LocalSlideshow(connect_db, lambda: ORIGINALS_DIR, canvas_frames,
+                                         save_slideshow)
+SLIDESHOW_INTERVALS = [(30, "30 seconds"), (60, "1 minute"), (120, "2 minutes"),
+                       (300, "5 minutes"), (600, "10 minutes"), (900, "15 minutes"),
+                       (1800, "30 minutes"), (3600, "1 hour"), (10800, "3 hours")]
+
+
+def resume_slideshow():
+    """After a restart, carry on with the slideshow that was running."""
+    db = connect_db()
+    try:
+        raw = db_setting(db, "canvas_slideshow")
+        on = (db_setting(db, "meural_enabled") or ("1" if db_setting(db, "meural_auth") else "0")) == "1"
+    finally:
+        db.close()
+    if raw and on:
+        try:
+            CANVAS_SLIDESHOW.start(json.loads(raw))
+        except (ValueError, KeyError):
+            save_slideshow(None)
+
+
 def db_setting(db, key):
     row = db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
     return row["value"] if row else None
@@ -867,16 +965,10 @@ def admin_meural():
         except meural.MeuralError as e:
             device_error = str(e)
     links = {r["album_id"]: r for r in db.execute("SELECT * FROM meural_albums")}
-    pending = session.get("meural_pending")
-    if pending and (pending not in MEURAL_PENDING or MEURAL_PENDING[pending][1] < time.time()):
-        MEURAL_PENDING.pop(pending, None)
-        session.pop("meural_pending", None)
-        pending = None
     return render_template(
         "admin_meural.html", connected=client is not None,
         account=get_setting("meural_account"), devices=devices, device_error=device_error,
         device_name=meural.device_name, albums=album_summaries(admin=True), links=links,
-        pending=MEURAL_PENDING[pending][0]["message"] if pending else None,
         cleared=json.loads(get_setting("meural_cleared") or "null"),
         sync=MEURAL_SYNC.state)
 
@@ -888,7 +980,7 @@ def meural_connect():
     password = request.form.get("password", "")
     if not email or not password:
         flash("Enter the e-mail and password of your Meural (NETGEAR) account.", "error")
-        return redirect(url_for("admin_meural"))
+        return redirect(url_for("settings_meural") + "#account")
     try:
         finish_meural_login(meural.login(email, password, meural_trust_id()))
         flash("Connected to Meural.", "ok")
@@ -898,7 +990,7 @@ def meural_connect():
         session["meural_pending"] = key
     except (meural.MeuralError, requests.RequestException) as e:
         flash(f"Couldn't connect to Meural: {e}", "error")
-    return redirect(url_for("admin_meural"))
+    return redirect(url_for("settings_meural") + "#account")
 
 
 @app.route("/admin/meural/verify", methods=["POST"])
@@ -908,7 +1000,7 @@ def meural_verify():
     pending = MEURAL_PENDING.pop(key, None) if key else None
     if not pending or pending[1] < time.time():
         flash("The login attempt expired. Please log in again.", "error")
-        return redirect(url_for("admin_meural"))
+        return redirect(url_for("settings_meural") + "#account")
     try:
         finish_meural_login(meural.answer_challenge(pending[0], request.form.get("code", "")))
         flash("Connected to Meural.", "ok")
@@ -918,7 +1010,7 @@ def meural_verify():
         session["meural_pending"] = key
     except (meural.MeuralError, requests.RequestException) as e:
         flash(f"Couldn't verify: {e}", "error")
-    return redirect(url_for("admin_meural"))
+    return redirect(url_for("settings_meural") + "#account")
 
 
 @app.route("/admin/meural/disconnect", methods=["POST"])
@@ -928,7 +1020,7 @@ def meural_disconnect():
     db_set_setting(db, "meural_auth", None)
     db_set_setting(db, "meural_account", None)
     flash("Disconnected from Meural. Playlists already on Meural were left as they are.", "ok")
-    return redirect(url_for("admin_meural"))
+    return redirect(url_for("settings_meural") + "#account")
 
 
 def run_meural_sync(album_ids, job_name, drop_galleries=()):
@@ -1055,7 +1147,7 @@ def meural_clear():
 
     if not MEURAL_SYNC.start("clearing the Canvas", job):
         flash("A sync is running. Try again when it's done.", "error")
-    return redirect(url_for("admin_meural"))
+    return redirect(safe_next(url_for("admin_meural")))
 
 
 @app.route("/admin/meural/restore", methods=["POST"])
@@ -1076,7 +1168,93 @@ def meural_restore():
 
     if not MEURAL_SYNC.start("putting photos back on the Canvas", job):
         flash("A sync is running. Try again when it's done.", "error")
-    return redirect(url_for("admin_meural"))
+    return redirect(safe_next(url_for("admin_meural")))
+
+
+def get_flashed_messages_peek():
+    """Whether a message is already waiting to be shown (without taking it)."""
+    return bool(session.get("_flashes"))
+
+
+def addresses_from_account():
+    """The frames' local addresses as known to the Meural account, or None (with a message)."""
+    client = meural_client(get_db())
+    if not client:
+        flash("Connect your Meural account first, or type the address.", "error")
+        return None
+    try:
+        addresses = [a for a in ((client.request("GET", f"devices/{d['id']}") or {}).get("localIp")
+                                 for d in client.devices()) if a]
+    except meural.MeuralError as e:
+        flash(f"Couldn't ask Meural for your frames: {e}", "error")
+        return None
+    if not addresses:
+        flash("Meural doesn't know a network address for your frames. Type it instead "
+              "(it's under Settings on the Canvas, or in your router).", "error")
+        return None
+    return addresses
+
+
+def update_canvas_frames(addresses):
+    """Check and save the Canvas addresses on the local network. Returns True if saved."""
+    frames, errors = [], []
+    for address in dict.fromkeys(addresses):
+        if not meural.valid_address(address):
+            errors.append(f"“{address}” isn't a network address (like 192.168.1.20).")
+            continue
+        try:
+            frames.append(meural.identify_frame(address))
+        except meural.MeuralError as e:
+            errors.append(str(e))
+    for e in errors:
+        flash(e, "error")
+    if errors and not frames and addresses:
+        return False  # keep what was there
+    set_setting("canvas_frames", json.dumps(frames))
+    if frames:
+        flash(f"Found {', '.join(f['name'] + ' (' + f['address'] + ')' for f in frames)}.", "ok")
+    else:
+        if CANVAS_SLIDESHOW.state["running"]:
+            CANVAS_SLIDESHOW.stop()
+        flash("Canvas addresses removed.", "ok")
+    return True
+
+
+@app.route("/admin/slideshow")
+@login_required
+def meural_slideshow():
+    return render_template("slideshow.html", frames=canvas_frames(get_db()),
+                           slideshow=CANVAS_SLIDESHOW.state, intervals=SLIDESHOW_INTERVALS,
+                           albums=album_summaries(admin=True))
+
+
+@app.route("/admin/meural/local/slideshow", methods=["POST"])
+@login_required
+def meural_local_slideshow():
+    back = redirect(url_for("meural_slideshow"))
+    action = request.form.get("action")
+    if action == "stop":
+        CANVAS_SLIDESHOW.stop()
+        flash("Slideshow stopped. The Canvas goes back to its own playlists.", "ok")
+    elif action == "next":
+        CANVAS_SLIDESHOW.next()
+        time.sleep(1)  # usually enough for the next photo to be on its way
+    elif action == "start":
+        album_id = album_from_form()
+        interval = request.form.get("interval", type=int)
+        if album_id is None or interval not in dict(SLIDESHOW_INTERVALS):
+            abort(400)
+        if not canvas_frames(get_db()):
+            flash("Add your Canvas first.", "error")
+            return back
+        CANVAS_SLIDESHOW.start({"album_id": album_id, "interval": interval,
+                                "shuffle": request.form.get("shuffle") == "1",
+                                "include_drafts": request.form.get("include_drafts") == "1"})
+        time.sleep(1)
+        flash("Slideshow started.", "ok")
+    else:
+        abort(400)
+    return back
 
 
 @app.route("/admin/meural/status")
@@ -1124,6 +1302,7 @@ one_album_per_photo()
 if __name__ == "__main__":
     host = os.environ.get("PHOTO_GRID_HOST", "127.0.0.1")
     port = int(os.environ.get("PHOTO_GRID_PORT", 8000))
+    resume_slideshow()
     try:
         from waitress import serve
         print(f"Simple Photo Grid running on http://{host}:{port}  (admin: /admin)")

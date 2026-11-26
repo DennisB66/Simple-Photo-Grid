@@ -198,3 +198,22 @@ table.storage td { padding: .3rem 0; word-break: break-all; }
 .steps pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: .5rem .75rem; overflow-x: auto; }
 .theme-choices { border: 0; padding: 0; margin: .75rem 0; }
 .theme-choices label.switch-row { margin: .6rem 0; }
+#local h2 { margin-top: 0; font-size: 1.15rem; }
+#local h3 { font-size: 1rem; margin: 1.25rem 0 .25rem; }
+.local-frames { max-width: 640px; }
+.slideshow-form select { font: inherit; font-size: .9rem; padding: .25rem .4rem; border: 1px solid var(--line);
+                         border-radius: 6px; background: var(--bg); color: var(--fg); }
+.slideshow-status p { margin: .4rem 0; }
+.settings-save { max-width: 640px; margin: -1rem 0 2rem; }
+.enter-saves { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+.card .settings-save { margin: 1.5rem 0 0; padding-top: 1rem; border-top: 1px solid var(--line); max-width: none; }
+.settings h2#local, .settings h2 ~ .integration-switch { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+/* on/off toggle button: the knob sits right and the track is green when on (aria-pressed) */
+button.toggle { display: inline-flex; align-items: center; gap: .55rem; background: transparent; color: var(--fg);
+                border-color: var(--line); }
+button.toggle .knob { position: relative; width: 2.1rem; height: 1.2rem; border-radius: 999px; background: var(--line);
+                      transition: background .15s; flex: none; }
+button.toggle .knob::after { content: ""; position: absolute; top: .15rem; left: .15rem; width: .9rem; height: .9rem;
+                             border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.3); transition: transform .15s; }
+button.toggle[aria-pressed="true"] .knob { background: var(--ok); }
+button.toggle[aria-pressed="true"] .knob::after { transform: translateX(.9rem); }

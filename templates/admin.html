@@ -99,6 +99,7 @@
                 <input type="hidden" name="album_id" value="{{ album.id }}">
                 <button name="action" value="cover" class="secondary">Make cover</button>
               {% endif %}
+              {% if canvas_on %}<button name="action" value="canvas" class="secondary" title="Show it on your Canvas now, over your own network">Show on Canvas</button>{% endif %}
               <button name="action" value="delete" class="danger"
                       onclick="return confirm('Delete this photo permanently?')">Delete</button>
             </div>

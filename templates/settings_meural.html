@@ -2,21 +2,99 @@
 {% block title %}Meural · Settings · {{ site_title }}{% endblock %}
 {% block content %}
   {% include "_settings_tabs.html" %}
-  <section class="card settings">
+  <section class="card settings" id="integration">
     <h1>Meural</h1>
-    <form method="post" action="{{ url_for('settings_meural') }}">
+    {% if meural_enabled %}
+      <h2 id="account">Meural Account</h2>
+      <p class="muted">Needed to sync albums as playlists, which goes through the Meural cloud. Showing photos on a Canvas
+        on your network (Meural Local IP, below) works without it.</p>
+      {% if meural_connected %}
+        <div class="actions canvas-actions">
+          <button form="meural-disconnect" class="toggle" aria-pressed="true" title="Connected to {{ account }}"
+                  onclick="return confirm('Disconnect from Meural? Your playlists stay on Meural.')"><span class="knob"></span>Disconnect</button>
+          {% if devices %}
+            <button form="canvas-clear" class="danger" {{ 'disabled' if meural_running }}
+                    onclick="return confirm('Remove ALL photos and playlists from your Canvas, including ones that did not come from Simple Photo Grid?
+
+Nothing is deleted from your Meural library, and synced albums stop being sent to the Canvas. You can undo this afterwards.')">Remove all photos from Canvas</button>
+            {% if cleared %}
+              {% set n = namespace(items=0, galleries=0) %}
+              {% for v in cleared.removed.values() %}{% set n.items = n.items + v['items']|length %}{% set n.galleries = n.galleries + v['galleries']|length %}{% endfor %}
+              <button form="canvas-restore" class="secondary" {{ 'disabled' if meural_running }}>Undo: put back {{ n.items }} photo{{ '' if n.items == 1 else 's' }}{% if n.galleries %} and {{ n.galleries }} playlist{{ '' if n.galleries == 1 else 's' }}{% endif %}</button>
+              <small class="muted">Cleared {{ cleared.at[:16].replace('T', ' ') }} UTC</small>
+            {% endif %}
+          {% endif %}
+        </div>
+        <p class="muted">Connected as <strong>{{ account }}</strong>.
+          {% if device_error %}</p><p class="flash error">Couldn't load your Canvas frames: {{ device_error }}</p>
+          {% elif not devices %}No Canvas frames found on this account. You can still sync playlists and pick them in the Meural app.</p>
+          {% else %}Frames: {% for d in devices %}<strong>{{ device_name(d) }}</strong>{{ ', ' if not loop.last }}{% endfor %}</p>
+          {% endif %}
+        {# separate forms, used by the buttons above (forms can't be nested) #}
+        <form id="meural-disconnect" method="post" action="{{ url_for('meural_disconnect') }}" hidden>
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        </form>
+        {% if devices %}
+          <form id="canvas-clear" method="post" action="{{ url_for('meural_clear') }}" hidden>
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="next" value="{{ url_for('settings_meural') }}">
+          </form>
+          <form id="canvas-restore" method="post" action="{{ url_for('meural_restore') }}" hidden>
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="next" value="{{ url_for('settings_meural') }}">
+          </form>
+        {% endif %}
+      {% elif pending %}
+        <form method="post" action="{{ url_for('meural_verify') }}" class="meural-login">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <p>{{ pending }} Enter it below.</p>
+          <label>Verification code <input name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus></label>
+          <button>Verify</button>
+        </form>
+      {% else %}
+        <form method="post" action="{{ url_for('meural_connect') }}" class="meural-login">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <p>Log in with the account you use in the Meural app (a NETGEAR account). Your password is only used to log in;
+            it isn't stored here.</p>
+          <label>E-mail <input type="email" name="email" autocomplete="username" required></label>
+          <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+          <button class="toggle" aria-pressed="false" title="Not connected"><span class="knob"></span>Connect</button>
+        </form>
+      {% endif %}
+
+      <h2 id="local">Meural Local IP</h2>
+      {# first button of the settings form in the page, so Enter in the address field saves (and doesn't "find") #}
+      <button form="meural-settings" class="enter-saves" tabindex="-1" aria-hidden="true">Save settings</button>
+      <p class="muted">For <em>Show on Canvas</em> and the <em>Slideshow</em> page. Photos go straight to the Canvas
+        over your own network, without the Meural cloud. The address is under the Canvas's settings, or in your router.</p>
+      <div class="local-frames">
+        <label>Canvas address{{ 'es' if frames|length > 1 }} <small class="muted">· e.g. 192.168.1.20; separate several with commas</small>
+          <input name="addresses" form="meural-settings" value="{{ frames|map(attribute='address')|join(', ') }}" placeholder="192.168.1.20" autocomplete="off"></label>
+        {% if meural_connected %}<div class="actions"><button form="meural-settings" name="action" value="find" class="secondary">Find with my Meural account</button></div>{% endif %}
+        {% if frames %}
+          <p class="muted">{% for f in frames %}<strong>{{ f.name }}</strong> at {{ f.address }}{{ ', ' if not loop.last }}{% endfor %}
+            · <a href="{{ url_for('meural_slideshow') }}">open the slideshow</a></p>
+        {% endif %}
+      </div>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('settings_meural') }}" id="meural-settings" class="integration-switch">
       <input type="hidden" name="csrf" value="{{ csrf_token() }}">
       <label class="switch-row">
         <input type="checkbox" name="meural_enabled" value="1" {{ 'checked' if meural_enabled }}>
         <span>
           <strong>Meural Canvas integration</strong><br>
-          <small class="muted">Sync albums to playlists on a Meural Canvas. When it's off, the Meural page and links are
+          <small class="muted">Sync albums to playlists on a Meural Canvas. When it's off, the Publish page and Meural links are
             hidden and nothing is sent to Meural. Your Meural login and sync settings are kept, and what's already on
-            the Canvas stays there.</small>{% if meural_connected %}<br><small class="muted">Currently connected to a Meural account{% if meural_enabled %} · <a href="{{ url_for('admin_meural') }}">open the Meural page</a>{% endif %}.</small>{% endif %}
+            the Canvas stays there.</small>{% if meural_connected and meural_enabled %}<br><small class="muted"><a href="{{ url_for('admin_meural') }}">Open the Publish page</a>.</small>{% endif %}
         </span>
       </label>
       {% if meural_running %}<p class="flash error">A Meural sync is running. It finishes even if you switch the integration off.</p>{% endif %}
-      <div class="actions"><button>Save settings</button></div>
     </form>
+
+    <div class="actions settings-save">
+      <button form="meural-settings">Save settings</button>
+    </div>
   </section>
+  {% if meural_enabled and meural_connected %}{% include "_meural_sync_status.html" %}{% endif %}
 {% endblock %}

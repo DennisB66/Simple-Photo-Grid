@@ -1,0 +1,24 @@
+{# Progress of a Meural job (sync, clear, undo), updated live while it runs. #}
+<section class="card" id="sync-status" data-running="{{ '1' if sync.running else '' }}"
+         {% if not sync.job %}hidden{% endif %}>
+  <h2 class="status-title">{% if sync.running %}Syncing {{ sync.job }}…{% elif sync.error %}Sync stopped{% else %}Last sync finished{% endif %}</h2>
+  <ol class="sync-log">{% for line in sync.log[-12:] %}<li>{{ line }}</li>{% endfor %}</ol>
+</section>
+<script>
+(function () {
+  const box = document.getElementById('sync-status');
+  if (!box || !box.dataset.running) return;
+  const url = {{ url_for('meural_status')|tojson }};
+  const title = box.querySelector('.status-title'), log = box.querySelector('.sync-log');
+  async function poll() {
+    try {
+      const s = await (await fetch(url, {cache: 'no-store'})).json();
+      log.replaceChildren(...s.log.slice(-12).map(t => Object.assign(document.createElement('li'), {textContent: t})));
+      if (!s.running) { location.reload(); return; }
+      title.textContent = 'Syncing ' + s.job + '…';
+    } catch (e) { /* keep trying */ }
+    setTimeout(poll, 1500);
+  }
+  setTimeout(poll, 1000);
+})();
+</script>
