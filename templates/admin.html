@@ -19,11 +19,12 @@
     {% if album %}
       <form method="post" action="{{ url_for('update_album', album_id=album.id) }}" class="album-edit">
         <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-        <label>Album name <input name="title" value="{{ album.title }}" maxlength="200" required></label>
+        <label>Album name <input name="title" id="album-title" value="{{ album.title }}" maxlength="200" required></label>
         <label>Description <textarea name="description" rows="2" maxlength="2000">{{ album.description }}</textarea></label>
         <div class="actions">
           <button name="action" value="save">Save album</button>
           <a class="button" href="{{ url_for('album_page', album_id=album.id) }}">View Album</a>
+          <button name="action" value="rename" id="album-rename" title="Give the album a new name">Rename Album</button>
           {% if meural_connected %}
             {% if meural_view and meural_view.on_meural and meural_view.last_sync %}
               <button form="album-meural" name="action" value="sync" class="{{ 'synced' if meural_view.last_ok else 'secondary' }}" {{ 'disabled' if sync.running }}

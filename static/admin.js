@@ -68,3 +68,14 @@
     else { btn.disabled = false; btn.textContent = `${failed} failed — reload to see the rest`; files = []; }
   });
 })();
+
+// Rename album: ask for the new name, then send it (without JS the button saves the name field as it is)
+(() => {
+  const btn = document.getElementById("album-rename"), field = document.getElementById("album-title");
+  if (!btn || !field) return;
+  btn.addEventListener("click", e => {
+    const name = prompt("New name for the album:", field.defaultValue);
+    if (name === null || !name.trim() || name.trim() === field.defaultValue) { e.preventDefault(); return; }
+    field.value = name.trim();  // the button then submits the form with action=rename
+  });
+})();

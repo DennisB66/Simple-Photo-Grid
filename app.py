@@ -25,7 +25,7 @@ import requests
 import meural
 import updater
 
-APP_VERSION = "0.6.1"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.6.2"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -569,6 +569,15 @@ def update_album(album_id):
             db.execute("UPDATE albums SET title = ?, description = ? WHERE id = ?",
                        (title, request.form.get("description", "").strip()[:2000], album_id))
             flash("Album saved.", "ok")
+    elif action == "rename":
+        title = request.form.get("title", "").strip()[:200]
+        if not title:
+            flash("Album name can't be empty.", "error")
+        elif title != album["title"]:
+            db.execute("UPDATE albums SET title = ? WHERE id = ?", (title, album_id))
+            flash(f"Album renamed to “{title}”."
+                  + (" Click Resync with Meural to rename its playlist too."
+                     if cloud_mode() and album_synced(db, album_id) else ""), "ok")
     elif action == "delete":
         if album_synced(db, album_id):
             flash("This album is synced with Meural. Unsync it from Meural first.", "error")
