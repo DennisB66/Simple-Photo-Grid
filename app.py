@@ -25,7 +25,7 @@ import requests
 import meural
 import updater
 
-APP_VERSION = "0.6.2"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.6.3"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -169,7 +169,23 @@ def init_db():
         if "on_meural" not in [r[1] for r in db.execute("PRAGMA table_info(publish_views)")]:
             db.execute("ALTER TABLE publish_views ADD COLUMN on_meural INTEGER NOT NULL DEFAULT 1")
         migrate_album_sync(db)
+        migrate_meural_modes(db)
         db.execute("DELETE FROM settings WHERE key = 'github_token'")  # tokens are no longer used
+
+
+def migrate_meural_modes(db):
+    """Up to v0.6.2 an integration switch plus a Cloud / Local choice; now two independent
+    switches (meural_cloud, meural_local), with the integration on when either is."""
+    have = dict(db.execute("SELECT key, value FROM settings WHERE key IN "
+                           "('meural_cloud', 'meural_local', 'meural_enabled', 'meural_auth')"))
+    if "meural_cloud" in have:
+        return
+    enabled = have.get("meural_enabled", "1" if "meural_auth" in have else "0") == "1"
+    local = have.get("meural_local") == "1"
+    for key, on in (("meural_cloud", enabled and not local), ("meural_local", enabled and local)):
+        db.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE "
+                   "SET value = excluded.value", (key, "1" if on else "0"))
+    db.execute("DELETE FROM settings WHERE key = 'meural_enabled'")
 
 
 def migrate_album_sync(db):
@@ -316,33 +332,26 @@ def check_csrf():
             abort(400, "Invalid or missing CSRF token. Reload the page and try again.")
 
 
-def meural_enabled():
-    """Meural integration switch (Settings page). Until it's set explicitly it is
-    on for installs already connected to Meural, off otherwise."""
-    value = get_setting("meural_enabled")
-    if value is None:
-        return get_setting("meural_auth") is not None
-    return value == "1"
-
-
-def meural_local_mode():
-    """The Meural mode chosen on the Settings page (with the integration on): Local mode
-    runs the slideshow and Show on Canvas over the local network; Cloud mode (the
-    default) syncs albums and views to Meural playlists through the Meural cloud."""
-    return get_setting("meural_local") == "1"
-
-
 def cloud_mode():
-    return meural_enabled() and not meural_local_mode()
+    """Meural Cloud mode (Settings page): sync albums and views to Meural playlists
+    through the Meural cloud."""
+    return get_setting("meural_cloud") == "1"
 
 
 def local_mode():
-    return meural_enabled() and meural_local_mode()
+    """Meural Local mode (Settings page): the slideshow and Show on Canvas, straight to
+    the Canvas over the local network."""
+    return get_setting("meural_local") == "1"
 
 
-LOCAL_MODE_MSG = ("Meural Local mode is on, so albums and views aren't synced to Meural "
-                  "playlists. Choose Cloud mode in Settings → Meural to sync.")
-CLOUD_MODE_MSG = ("Meural Cloud mode is on. The slideshow and Show on Canvas need Local mode "
+def meural_enabled():
+    """The Meural integration is on when Cloud mode, Local mode or both are on."""
+    return cloud_mode() or local_mode()
+
+
+LOCAL_MODE_MSG = ("Meural Cloud mode is off, so albums and views aren't synced to Meural "
+                  "playlists. Switch it on in Settings → Meural to sync.")
+CLOUD_MODE_MSG = ("Meural Local mode is off. The slideshow and Show on Canvas need it "
                   "(Settings → Meural).")
 
 
@@ -350,7 +359,8 @@ CLOUD_MODE_MSG = ("Meural Cloud mode is on. The slideshow and Show on Canvas nee
 def meural_switch():
     """With the integration off, its pages are closed (login and settings are kept)."""
     endpoint = request.endpoint or ""
-    if (endpoint == "admin_meural" or endpoint.startswith("meural_")) and is_admin()             and not meural_enabled():
+    if (endpoint == "admin_meural" or endpoint.startswith("meural_")) and is_admin() \
+            and not meural_enabled():
         if request.method == "GET" and endpoint == "meural_status":
             return jsonify(running=False, log=[], error=None, job=None)
         flash("The Meural integration is switched off. Switch it on here to use it.", "error")
@@ -524,7 +534,7 @@ def admin():
         meural_view = db.execute("SELECT * FROM publish_views WHERE id = ?",
                                  (view_id,)).fetchone() if view_id else None
     return render_template("admin.html", photos=photos, albums=all_albums, album=album,
-                           album_synced=album_synced(db, album_id), local_mode=meural_local_mode(),
+                           album_synced=album_synced(db, album_id), cloud_on=cloud_mode(),
                            meural_connected=connected, meural_view=meural_view,
                            sync=MEURAL_SYNC.state)
 
@@ -782,9 +792,11 @@ def settings_update():
             flash("A Meural sync is running. Update when it has finished.", "error")
             return back
         try:
+            db_copy = updater.backup_database(DB_PATH, DATA_DIR / "backups", tag)
             how = updater.install(BASE_DIR, GITHUB_REPO, tag,
                                   DATA_DIR / "backups", log=app.logger.info)
-        except (updater.UpdateError, OSError, subprocess.SubprocessError) as e:
+            how += f"; database backed up to {db_copy.name}"
+        except (updater.UpdateError, OSError, subprocess.SubprocessError, sqlite3.Error) as e:
             flash(f"Update to {tag} failed: {e}", "error")
             return back
         UPDATE_CHECK.clear()
@@ -819,25 +831,24 @@ def settings_appearance():
 @login_required
 def settings_meural():
     if request.method == "POST":
-        was_on, on = meural_enabled(), request.form.get("meural_enabled") == "1"
-        set_setting("meural_enabled", "1" if on else "0")
-        if not on and CANVAS_SLIDESHOW.state["running"]:
+        was_cloud, was_local = cloud_mode(), local_mode()
+        cloud, local = request.form.get("meural_cloud") == "1", request.form.get("meural_local") == "1"
+        set_setting("meural_cloud", "1" if cloud else "0")
+        set_setting("meural_local", "1" if local else "0")
+        if not local and CANVAS_SLIDESHOW.state["running"]:
             CANVAS_SLIDESHOW.stop()
-        if on != was_on:
-            flash("Meural integration switched on." if on else
-                  "Meural integration switched off. Your Meural login and sync settings are kept "
-                  "for when you switch it back on.", "ok")
-        if on and request.form.get("meural_mode") in ("cloud", "local"):
-            local, was_local = request.form["meural_mode"] == "local", meural_local_mode()
-            set_setting("meural_local", "1" if local else "0")
-            if not local and CANVAS_SLIDESHOW.state["running"]:
-                CANVAS_SLIDESHOW.stop()
+        if not (cloud or local) and (was_cloud or was_local):
+            flash("Meural integration switched off. Your Meural login and settings are kept "
+                  "for when you switch a mode back on.", "ok")
+        else:
+            if cloud != was_cloud:
+                flash("Meural Cloud mode on: albums and views can be synced to Meural playlists."
+                      if cloud else "Meural Cloud mode off: nothing is synced to Meural playlists. "
+                      "What's already on the Canvas stays there.", "ok")
             if local != was_local:
-                flash("Meural Local mode: the slideshow and Show on Canvas work over your network; "
-                      "nothing is synced to Meural playlists. What's already on the Canvas stays "
-                      "there." if local else
-                      "Meural Cloud mode: albums and views can be synced to Meural playlists. The "
-                      "slideshow and Show on Canvas are off.", "ok")
+                flash("Meural Local mode on: the slideshow and Show on Canvas work over your "
+                      "network." if local else "Meural Local mode off: the slideshow and Show "
+                      "on Canvas are off.", "ok")
         frames_changed = False
         if local_mode() and request.form.get("action") == "find":
             addresses = addresses_from_account()
@@ -850,7 +861,7 @@ def settings_meural():
             flash("Settings saved.", "ok")
         return redirect(url_for("settings_meural"))
     return render_template("settings_meural.html", meural_enabled=meural_enabled(),
-                           local_mode=meural_local_mode(),
+                           cloud_on=cloud_mode(), local_on=local_mode(),
                            meural_connected=get_setting("meural_auth") is not None,
                            meural_running=MEURAL_SYNC.state["running"],
                            account=get_setting("meural_account"), pending=meural_pending_message(),
@@ -970,7 +981,19 @@ def settings_update_page():
     return render_template("settings_update.html",
                            version=current_version(), repo=GITHUB_REPO,
                            git_checkout=updater.is_git_checkout(BASE_DIR),
-                           check=UPDATE_CHECK)
+                           check=UPDATE_CHECK, version_list=version_list())
+
+
+def version_list():
+    """The versions from the last check, for "All versions": [{tag, state, self_updating}]
+    with state "installed", "newer" or "older"."""
+    cur = updater.parse_version(current_version()) or (0, 0, 0)
+    out = []
+    for tag in UPDATE_CHECK.get("versions", []):
+        v = updater.parse_version(tag)
+        out.append({"tag": tag, "self_updating": v >= updater.SELF_UPDATING,
+                    "state": "installed" if v == cur else "newer" if v > cur else "older"})
+    return out
 
 
 # ----------------------------------------------------------------------- meural
@@ -1014,7 +1037,7 @@ def resume_slideshow():
     db = connect_db()
     try:
         raw = db_setting(db, "canvas_slideshow")
-        on = (db_setting(db, "meural_enabled") or ("1" if db_setting(db, "meural_auth") else "0")) == "1"             and db_setting(db, "meural_local") == "1"  # the slideshow is Local mode
+        on = db_setting(db, "meural_local") == "1"  # the slideshow is Local mode
     finally:
         db.close()
     if raw and on:
@@ -1074,14 +1097,14 @@ def admin_meural():
 
 def views_context(db):
     """What the Views page (slideshow.html, _views.html) needs."""
-    client = meural_client(db) if not meural_local_mode() else None
+    client = meural_client(db) if cloud_mode() else None
     devices, device_error = [], None
     if client:
         try:
             devices = client.devices()
         except meural.MeuralError as e:
             device_error = str(e)
-    return {"connected": client is not None, "local_mode": meural_local_mode(),
+    return {"connected": client is not None, "cloud_on": cloud_mode(), "local_on": local_mode(),
             "account_saved": get_setting("meural_auth") is not None,
             "devices": devices, "device_error": device_error,
             "device_name": meural.device_name, "albums": album_summaries(admin=True),
@@ -1213,7 +1236,7 @@ def delete_view(db, view):
     if CANVAS_SLIDESHOW.state.get("view_id") == view["id"]:
         CANVAS_SLIDESHOW.stop()
         flash("Its slideshow was stopped.", "ok")
-    if view["gallery_id"] and (meural_local_mode() or meural_client(db) is None):
+    if view["gallery_id"] and (not cloud_mode() or meural_client(db) is None):
         drop = json.loads(get_setting("meural_drop_galleries") or "[]")
         set_setting("meural_drop_galleries", json.dumps(drop + [view["gallery_id"]]))
     elif view["gallery_id"] or view["last_sync"]:
@@ -1233,9 +1256,9 @@ def unsync_view(db, view):
 
 
 def cleanup_view_ids(db):
-    """Views to sync along with a clean-up: those on Meural, none in Local Mode (then
-    only the playlist is deleted, plus photos no view on Meural uses)."""
-    if meural_local_mode():
+    """Views to sync along with a clean-up: those on Meural, none without Cloud mode
+    (then only the playlist is deleted, plus photos no view on Meural uses)."""
+    if not cloud_mode():
         return []
     return [r[0] for r in db.execute("SELECT id FROM publish_views WHERE on_meural = 1")]
 
@@ -1258,7 +1281,7 @@ def meural_send_album(album_id):
     view_id = album_view_id(db, album_id)
     view = db.execute("SELECT * FROM publish_views WHERE id = ?", (view_id,)).fetchone()         if view_id else None
     action = request.form.get("action", "sync")
-    if meural_local_mode():
+    if not cloud_mode():
         flash(LOCAL_MODE_MSG, "error")
         return back
     if action == "unsync":
@@ -1328,7 +1351,7 @@ def meural_view(view_id):
                    "WHERE id = ?", (title, devices, drafts, view_id))
         set_view_albums(db, view_id, view_albums_from_form(db))
         db.commit()
-        if action == "sync" and meural_local_mode():
+        if action == "sync" and not cloud_mode():
             flash("View saved. " + LOCAL_MODE_MSG, "error")
         elif action == "sync" and meural_client(db) is None:
             flash("View saved. Connect your Meural account in Settings → Meural to send it "
@@ -1356,7 +1379,7 @@ def meural_view(view_id):
 @login_required
 def meural_sync_all():
     ids = [r[0] for r in get_db().execute("SELECT id FROM publish_views WHERE on_meural = 1")]
-    if meural_local_mode():
+    if not cloud_mode():
         flash(LOCAL_MODE_MSG, "error")
     elif meural_client() is None:
         flash("Connect your Meural account in Settings → Meural first.", "error")
@@ -1372,7 +1395,7 @@ def meural_sync_all():
 def meural_clear():
     """Take every playlist and photo off all Canvas frames (nothing is deleted
     from the Meural library) and stop sending views to them."""
-    if meural_local_mode():
+    if not cloud_mode():
         flash(LOCAL_MODE_MSG, "error")
         return redirect(safe_next(url_for("settings_meural")))
 
@@ -1411,7 +1434,7 @@ def meural_clear():
 @app.route("/admin/meural/restore", methods=["POST"])
 @login_required
 def meural_restore():
-    if meural_local_mode():
+    if not cloud_mode():
         flash(LOCAL_MODE_MSG, "error")
         return redirect(safe_next(url_for("settings_meural")))
 

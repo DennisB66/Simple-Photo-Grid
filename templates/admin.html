@@ -12,19 +12,23 @@
         <input type="hidden" name="csrf" value="{{ csrf_token() }}">
         <input type="hidden" name="next" value="{{ here }}">
         <input name="title" placeholder="New album name" maxlength="200" required>
-        <button class="secondary">+ Create album</button>
+        <button>+ Create album</button>
+        {% if album %}
+          {# same text box: renames the open album instead #}
+          <button formaction="{{ url_for('update_album', album_id=album.id) }}" name="action" value="rename"
+                  title="Rename “{{ album.title }}” to the name in the box">Rename Album</button>
+        {% endif %}
       </form>
     </div>
 
     {% if album %}
       <form method="post" action="{{ url_for('update_album', album_id=album.id) }}" class="album-edit">
         <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-        <label>Album name <input name="title" id="album-title" value="{{ album.title }}" maxlength="200" required></label>
+        <label>Album name <input name="title" value="{{ album.title }}" maxlength="200" required></label>
         <label>Description <textarea name="description" rows="2" maxlength="2000">{{ album.description }}</textarea></label>
         <div class="actions">
           <button name="action" value="save">Save album</button>
           <a class="button" href="{{ url_for('album_page', album_id=album.id) }}">View Album</a>
-          <button name="action" value="rename" id="album-rename" title="Give the album a new name">Rename Album</button>
           {% if meural_connected %}
             {% if meural_view and meural_view.on_meural and meural_view.last_sync %}
               <button form="album-meural" name="action" value="sync" class="{{ 'synced' if meural_view.last_ok else 'secondary' }}" {{ 'disabled' if sync.running }}
@@ -45,7 +49,7 @@
           {% endif %}
         </div>
         <small class="muted">
-          {% if album_synced %}Synced with Meural, so it can't be deleted until you unsync it{{ ' (in Meural Cloud mode, Settings → Meural)' if local_mode }}. {% endif %}
+          {% if album_synced %}Synced with Meural, so it can't be deleted until you unsync it{{ ' (switch Meural Cloud mode on in Settings → Meural)' if not cloud_on }}. {% endif %}
           {% if album.published_count %}Public: {{ album.published_count }} of {{ album.photo_count }} photos are published.
           {% else %}Not public yet. An album appears on the site once at least one of its photos is published.{% endif %}
         </small>

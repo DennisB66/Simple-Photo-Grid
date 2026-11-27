@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Views · {{ site_title }}{% endblock %}
 {% block content %}
-  {% if local_mode %}
+  {% if local_on %}
   <section class="card" id="local">
     <h1>Slideshow <small class="muted">· on your Canvas, without the Meural cloud</small></h1>
     <p class="muted">Simple Photo Grid can also send photos straight to the Canvas over your own network: instantly,

@@ -31,12 +31,15 @@ h2 small, .muted { color: var(--muted); font-weight: normal; font-size: .85em; }
 .topbar nav a { color: var(--fg); text-decoration: none; }
 form.inline { display: inline; margin: 0; }
 
-button, .button { font: inherit; font-size: .85rem; line-height: 1.4; padding: .3rem .7rem; border-radius: 6px; border: 1px solid transparent;
-                  background: var(--accent); color: #fff; cursor: pointer; text-decoration: none; display: inline-block; }
+/* every button (and link styled as one) has the same height, its label centred on one line */
+button, .button { font: inherit; font-size: .85rem; line-height: 1; box-sizing: border-box; height: 2rem;
+                  padding: 0 .75rem; border-radius: 6px; border: 1px solid transparent; white-space: nowrap;
+                  display: inline-flex; align-items: center; justify-content: center; gap: .4rem; vertical-align: middle;
+                  background: var(--accent); color: #fff; cursor: pointer; text-decoration: none; }
 button.secondary { background: transparent; color: var(--fg); border-color: var(--line); }
 button.danger { background: transparent; color: var(--danger); border-color: var(--line); }
 button.synced { background: var(--ok); color: #fff; }  /* e.g. Resync after a sync that went well */
-button.link { background: none; border: 0; padding: 0; color: var(--fg); }
+button.link { background: none; border: 0; padding: 0; height: auto; color: var(--fg); }
 button:disabled { opacity: .5; cursor: default; }
 input, textarea { font: inherit; width: 100%; padding: .5rem .6rem; border: 1px solid var(--line);
                   border-radius: 6px; background: var(--bg); color: var(--fg); }
@@ -74,7 +77,7 @@ label.check input { width: auto; }
 .lightbox.zoomed figcaption { visibility: hidden; }
 .lightbox figcaption { padding-top: .6rem; }
 .lightbox figcaption span { display: block; color: #bbb; font-size: .9rem; }
-.lightbox button { position: absolute; background: none; border: 0; color: #fff; font-size: 2.6rem; padding: .5rem 1rem; opacity: .7; }
+.lightbox button { position: absolute; background: none; border: 0; color: #fff; font-size: 2.6rem; padding: .5rem 1rem; height: auto; line-height: 1.2; opacity: .7; }
 .lightbox button:hover { opacity: 1; }
 .lb-close { top: .25rem; right: .5rem; }
 .lb-prev { left: .25rem; } .lb-next { right: .25rem; }
@@ -143,7 +146,7 @@ progress { width: 100%; }
 .album-edit { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: .25rem; }
 .album-edit label { margin: .6rem 0; }
 .button.secondary-link { background: transparent; color: var(--fg); border-color: var(--line);
-                         padding: .3rem .7rem; font-size: .85rem; }
+                         padding: 0 .75rem; font-size: .85rem; }
 .album-picks { display: flex; flex-wrap: wrap; gap: .35rem .9rem; align-items: center; margin: .75rem 0; }
 .album-picks.small { margin: 0; font-size: .82rem; gap: .2rem .7rem; }
 label.pick { display: flex; gap: .3rem; align-items: center; margin: 0; }
@@ -226,3 +229,6 @@ button.toggle[aria-pressed="true"] .knob::after { transform: translateX(.9rem); 
 #new-view label:not(.check) { max-width: 26rem; display: block; }
 fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 fieldset.plain:disabled { opacity: .7; }
+.version-list { list-style: none; padding: 0; margin: .5rem 0; }
+.version-list li { display: flex; align-items: center; gap: .75rem; padding: .4rem 0; border-top: 1px solid var(--line); }
+.version-list li strong { min-width: 4.5rem; }

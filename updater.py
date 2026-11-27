@@ -1,7 +1,8 @@
 """Update Simple Photo Grid to a newer version from GitHub.
 
-Versions are git tags named vX.Y (or vX.Y.Z). A copy that is a git checkout is
-updated with git (fast-forward only, refused with local changes). Any other
+Versions are git tags named vX.Y (or vX.Y.Z); any of them can be installed, also an
+older one. A copy that is a git checkout is updated with git (fast-forward to a newer
+version, a detached checkout of an older one; refused with local changes). Any other
 copy, such as a Docker install on a NAS, downloads the version's files, backs up
 the current code to data/backups/ and puts the new files in place. Data in the
 data folder is never touched. After an update the app restarts itself.
@@ -114,7 +115,16 @@ def _install_git(base_dir, tag):
         raise UpdateError("This copy has changes that aren't committed. Commit or discard them "
                           "first; the update won't overwrite your work.")
     _git(base_dir, "fetch", "--tags", "origin")
-    _git(base_dir, "merge", "--ff-only", f"refs/tags/{tag}")
+    try:  # newer version: fast-forward the current branch
+        _git(base_dir, "merge-base", "--is-ancestor", "HEAD", f"refs/tags/{tag}")
+        _git(base_dir, "merge", "--ff-only", f"refs/tags/{tag}")
+        return "git checkout fast-forwarded"
+    except UpdateError:
+        pass
+    # an older (or other) version: check the tag out on its own; the branch and its
+    # commits stay as they are (back with "git checkout main", or by installing again)
+    _git(base_dir, "checkout", "--detach", f"refs/tags/{tag}")
+    return "git checkout switched to the version (detached)"
 
 
 def _install_download(base_dir, repo, tag, backup_root, log):
@@ -168,8 +178,7 @@ def install(base_dir, repo, tag, backup_root, log=print):
         raise UpdateError(f"{tag} isn't a version tag.")
     if is_git_checkout(base_dir):
         log(f"Updating the git checkout to {tag}…")
-        _install_git(base_dir, tag)
-        how = "git checkout fast-forwarded"
+        how = _install_git(base_dir, tag)
     else:
         log(f"Downloading {tag} from GitHub…")
         backup = _install_download(base_dir, repo, tag, backup_root, log)
@@ -195,3 +204,24 @@ def restart_soon(delay=1.5):
         os._exit(RESTART_EXIT_CODE)
 
     threading.Thread(target=go, daemon=True).start()
+
+
+# The first version whose Install button works from the page (v0.3 and v0.4 have a broken one;
+# v0.1 has no updater at all), so going back further means copying files by hand to return.
+SELF_UPDATING = (0, 4, 1)
+
+
+def backup_database(db_path, backup_root, tag):
+    """Copy the database (consistently, also while it's in use) before installing a version,
+    since an older version doesn't know newer database changes."""
+    import sqlite3
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    dest = Path(backup_root) / f"photos-before-{tag}-{stamp}.db"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    src, out = sqlite3.connect(db_path), sqlite3.connect(dest)
+    try:
+        src.backup(out)
+    finally:
+        out.close()
+        src.close()
+    return dest

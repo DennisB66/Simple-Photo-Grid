@@ -29,6 +29,35 @@
       {% else %}
         <p class="muted">You have the latest version{% if check.latest %} ({{ check.latest }} is the newest on GitHub){% else %}: no versions are published on GitHub yet{% endif %}.</p>
       {% endif %}
+
+      {% if version_list|length > 1 %}
+        <h2 id="all-versions">All versions</h2>
+        <p class="muted">Install any version, also an older one to go back. Your photos aren't touched, and the database is
+          backed up to <code>data/backups</code> first: an older version doesn't know newer changes (going back before
+          v0.6, for example, loses the views until you update again). <a href="https://github.com/{{ repo }}/releases" rel="noopener">What's in each version</a></p>
+        <ul class="version-list">
+          {% for v in version_list %}
+            <li>
+              <strong>{{ v.tag }}</strong>
+              {% if v.state == 'installed' %}
+                <span class="badge-inline on">Installed</span>
+              {% else %}
+                <form method="post" action="{{ url_for('settings_update') }}" class="install-form inline">
+                  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+                  <input type="hidden" name="action" value="install">
+                  <input type="hidden" name="tag" value="{{ v.tag }}">
+                  {% set warn = '' if v.self_updating else ' ' ~ v.tag ~ " can't install updates from this page, so to come back you'd have to copy the files of a newer version over it by hand." %}
+                  <button class="{{ '' if v.state == 'newer' else 'secondary' }}"
+                          data-confirm="{{ ('Update to ' if v.state == 'newer' else 'Go back to ') ~ v.tag ~ '? The database is backed up first, and the site restarts afterwards.' ~ warn }}">{{ 'Install' if v.state == 'newer' else 'Go back to this version' }}</button>
+                </form>
+                {% if not v.self_updating %}<small class="muted">can't update itself afterwards</small>{% endif %}
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+        {% if git_checkout %}<p class="muted">In this git checkout, an older version is checked out on its own (detached); your
+          branch stays as it is. A newer version fast-forwards as usual.</p>{% endif %}
+      {% endif %}
     {% endif %}
   </section>
 {% endblock %}
