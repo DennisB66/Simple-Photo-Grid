@@ -44,7 +44,7 @@
           {% endif %}
         </div>
         <small class="muted">
-          {% if album_synced %}Synced with Meural, so it can't be deleted until you unsync it. {% endif %}
+          {% if album_synced %}Synced with Meural, so it can't be deleted until you unsync it{{ ' (in Meural Cloud mode, Settings → Meural)' if local_mode }}. {% endif %}
           {% if album.published_count %}Public: {{ album.published_count }} of {{ album.photo_count }} photos are published.
           {% else %}Not public yet. An album appears on the site once at least one of its photos is published.{% endif %}
         </small>

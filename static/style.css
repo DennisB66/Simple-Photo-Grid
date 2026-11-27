@@ -205,7 +205,7 @@ table.storage td { padding: .3rem 0; word-break: break-all; }
 .settings-save { max-width: 640px; margin: -1rem 0 2rem; }
 .enter-saves { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
 .card .settings-save { margin: 1.5rem 0 0; padding-top: 1rem; border-top: 1px solid var(--line); max-width: none; }
-.settings h2#local, .settings h2 ~ .integration-switch { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.settings h2#account, .settings h2#local { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }
 /* on/off toggle button: the knob sits right and the track is green when on (aria-pressed) */
 button.toggle { display: inline-flex; align-items: center; gap: .55rem; background: transparent; color: var(--fg);
                 border-color: var(--line); }
@@ -224,3 +224,5 @@ button.toggle[aria-pressed="true"] .knob::after { transform: translateX(.9rem); 
 #new-view { padding-bottom: 0; }
 #new-view h2 { font-size: 1rem; margin: 0 0 .5rem; }
 #new-view label:not(.check) { max-width: 26rem; display: block; }
+fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset.plain:disabled { opacity: .7; }

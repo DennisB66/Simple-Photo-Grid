@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Views · {{ site_title }}{% endblock %}
 {% block content %}
+  {% if local_mode %}
   <section class="card" id="local">
     <h1>Slideshow <small class="muted">· on your Canvas, without the Meural cloud</small></h1>
     <p class="muted">Simple Photo Grid can also send photos straight to the Canvas over your own network: instantly,
@@ -26,33 +27,41 @@
           {% if slideshow.note %}<p class="muted">{{ slideshow.note }}</p>{% endif %}
           {% if slideshow.error %}<p class="flash error">{{ slideshow.error }}</p>{% endif %}
         </div>
-        <form method="post" action="{{ url_for('meural_local_slideshow') }}" class="actions">
-          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-          <button name="action" value="next" class="secondary">Next photo</button>
-          <button name="action" value="stop" class="danger">Stop slideshow</button>
-        </form>
-      {% elif views %}
+      {% endif %}
+      {% if views or slideshow.running %}
+        {# one form: the toggle starts the slideshow with these settings, or stops it #}
         <form method="post" action="{{ url_for('meural_local_slideshow') }}" class="slideshow-form">
           <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-          <div class="album-picks">
-            <label class="pick">View
-              <select name="view_id">{% for v in views %}<option value="{{ v.id }}">{{ v.title }} ({{ v.photo_count }})</option>{% endfor %}</select></label>
-            <label class="pick">New photo every
-              <select name="interval">{% for secs, label in intervals %}<option value="{{ secs }}" {{ 'selected' if secs == 30 }}>{{ label }}</option>{% endfor %}</select></label>
+          {% set run = slideshow if slideshow.running else {} %}
+          <fieldset class="plain" {{ 'disabled' if slideshow.running }}>
+            <div class="album-picks">
+              <label class="pick">View
+                <select name="view_id">{% for v in views %}<option value="{{ v.id }}"{{ ' selected' if v.id == run.view_id }}>{{ v.title }} ({{ v.photo_count }})</option>{% endfor %}</select></label>
+              <label class="pick">New photo every
+                <select name="interval">{% for secs, label in intervals %}<option value="{{ secs }}"{{ ' selected' if secs == (run.interval or 30) }}>{{ label }}</option>{% endfor %}</select></label>
+            </div>
+            <label class="check small"><input type="checkbox" name="shuffle" value="1" {{ 'checked' if run.shuffle }}> Shuffle</label>
+            <label class="check small"><input type="checkbox" name="include_drafts" value="1" {{ 'checked' if run.include_drafts }}> Include drafts</label>
+          </fieldset>
+          <div class="actions">
+            {% if slideshow.running %}
+              <button name="action" value="stop" class="toggle" aria-pressed="true" title="The slideshow is running"><span class="knob"></span>Stop slideshow</button>
+              <button name="action" value="next" class="secondary">Next photo</button>
+            {% else %}
+              <button name="action" value="start" class="toggle" aria-pressed="false" title="The slideshow is off"><span class="knob"></span>Start slideshow</button>
+            {% endif %}
           </div>
-          <label class="check small"><input type="checkbox" name="shuffle" value="1"> Shuffle</label>
-          <label class="check small"><input type="checkbox" name="include_drafts" value="1"> Include drafts</label>
-          <div class="actions"><button name="action" value="start">Start slideshow</button></div>
           <p class="muted">The slideshow keeps running while Simple Photo Grid runs, also after a restart. A Canvas that's
             asleep is skipped, not woken up. The Canvas's own playlists keep playing in between, and can show before the
             next photo arrives from here. To show only this slideshow, remove them with <em>Remove all photos from Canvas</em>
-            in <a href="{{ url_for('settings_meural') }}">Settings → Meural</a>, or pick a time shorter than the Canvas's own slide time.</p>
+            (in Cloud mode, <a href="{{ url_for('settings_meural') }}">Settings → Meural</a>), or pick a time shorter than the Canvas's own slide time.</p>
         </form>
       {% else %}
         <p class="muted">Create a view first, under <a href="#new-view">New view</a> below.</p>
       {% endif %}
     {% endif %}
   </section>
+  {% endif %}
   {% if connected %}{% include "_meural_sync_status.html" %}{% endif %}
   {% include "_views.html" %}
 {% endblock %}

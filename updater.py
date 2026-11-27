@@ -7,7 +7,6 @@ the current code to data/backups/ and puts the new files in place. Data in the
 data folder is never touched. After an update the app restarts itself.
 """
 
-import base64
 import io
 import os
 import re
@@ -51,39 +50,34 @@ def installed_version(base_dir, fallback):
         return fallback
 
 
-def _headers(token):
-    h = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-    if token:
-        h["Authorization"] = f"Bearer {token}"
-    return h
+HEADERS = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
 
 
-def _get(url, token, **kw):
+def _get(url, **kw):
     try:
-        r = requests.get(url, headers=_headers(token), timeout=TIMEOUT, **kw)
+        r = requests.get(url, headers=HEADERS, timeout=TIMEOUT, **kw)
     except requests.RequestException as e:
         raise UpdateError(f"Can't reach GitHub: {e}")
-    if r.status_code in (401, 403):
-        raise UpdateError("GitHub refused the token. Check that it's valid and can read the "
-                          "repository's contents.")
+    if r.status_code in (403, 429):
+        raise UpdateError("GitHub refused the request, probably because of too many checks "
+                          "in a short time. Try again in an hour.")
     if r.status_code == 404:
-        raise UpdateError("Repository not found. A private repository needs a GitHub token "
-                          "with read access to it.")
+        raise UpdateError("Repository not found on GitHub.")
     if not r.ok:
         raise UpdateError(f"GitHub answered HTTP {r.status_code}.")
     return r
 
 
-def versions(repo, token):
+def versions(repo):
     """All version tags on GitHub, newest first: [(tag, (x, y, z))]."""
-    tags = _get(f"{API}/repos/{repo}/tags", token, params={"per_page": 100}).json()
+    tags = _get(f"{API}/repos/{repo}/tags", params={"per_page": 100}).json()
     found = [(t["name"], parse_version(t["name"])) for t in tags]
     return sorted([t for t in found if t[1]], key=lambda t: t[1], reverse=True)
 
 
-def check(repo, token, current):
+def check(repo, current):
     """{"current", "latest", "newer": bool, "versions": [...]}"""
-    vs = versions(repo, token)
+    vs = versions(repo)
     cur = parse_version(current) or (0, 0, 0)
     latest = vs[0][0] if vs else None
     return {"current": current, "latest": latest,
@@ -104,13 +98,9 @@ def is_git_checkout(base_dir):
     return r.returncode == 0 and r.stdout.strip() == "true"
 
 
-def _git(base_dir, *args, token=None):
-    cmd = ["git"]
-    if token:  # read-only token for this one command, never stored in git config
-        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-        cmd += ["-c", f"http.https://github.com/.extraheader=Authorization: Basic {basic}"]
+def _git(base_dir, *args):
     try:
-        r = subprocess.run(cmd + list(args), cwd=base_dir, capture_output=True, text=True,
+        r = subprocess.run(["git", *args], cwd=base_dir, capture_output=True, text=True,
                            timeout=180)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise UpdateError(f"git failed: {e}")
@@ -119,16 +109,16 @@ def _git(base_dir, *args, token=None):
     return r.stdout
 
 
-def _install_git(base_dir, tag, token):
+def _install_git(base_dir, tag):
     if _git(base_dir, "status", "--porcelain", "--untracked-files=no").strip():
         raise UpdateError("This copy has changes that aren't committed. Commit or discard them "
                           "first; the update won't overwrite your work.")
-    _git(base_dir, "fetch", "--tags", "origin", token=token)
+    _git(base_dir, "fetch", "--tags", "origin")
     _git(base_dir, "merge", "--ff-only", f"refs/tags/{tag}")
 
 
-def _install_download(base_dir, repo, tag, token, backup_root, log):
-    r = _get(f"{API}/repos/{repo}/tarball/{tag}", token, stream=True)
+def _install_download(base_dir, repo, tag, backup_root, log):
+    r = _get(f"{API}/repos/{repo}/tarball/{tag}", stream=True)
     data = r.content
     with tempfile.TemporaryDirectory() as tmp:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
@@ -172,17 +162,17 @@ def _install_download(base_dir, repo, tag, token, backup_root, log):
     return backup
 
 
-def install(base_dir, repo, tag, token, backup_root, log=print):
+def install(base_dir, repo, tag, backup_root, log=print):
     """Install version `tag`. Returns a short description of what happened."""
     if not parse_version(tag):
         raise UpdateError(f"{tag} isn't a version tag.")
     if is_git_checkout(base_dir):
         log(f"Updating the git checkout to {tag}…")
-        _install_git(base_dir, tag, token)
+        _install_git(base_dir, tag)
         how = "git checkout fast-forwarded"
     else:
         log(f"Downloading {tag} from GitHub…")
-        backup = _install_download(base_dir, repo, tag, token, backup_root, log)
+        backup = _install_download(base_dir, repo, tag, backup_root, log)
         how = f"files replaced (backup in {backup.name})"
     req = Path(base_dir) / "requirements.txt"
     if req.is_file():

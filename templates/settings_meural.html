@@ -4,10 +4,46 @@
   {% include "_settings_tabs.html" %}
   <section class="card settings" id="integration">
     <h1>Meural</h1>
-    {% if meural_enabled %}
+    <form method="post" action="{{ url_for('settings_meural') }}" id="meural-settings" class="integration-switch">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      {# first button of the settings form, so Enter in the address field saves (and doesn't "find") #}
+      <button class="enter-saves" tabindex="-1" aria-hidden="true">Save settings</button>
+      <label class="switch-row">
+        <input type="checkbox" name="meural_enabled" value="1" {{ 'checked' if meural_enabled }}>
+        <span>
+          <strong>Meural Integration</strong><br>
+          <small class="muted">Everything Meural. When it's off, the Views page and all Meural buttons are hidden and
+            nothing is sent to a Canvas. Your Meural login and settings are kept, and what's already on the Canvas
+            stays there.</small>
+        </span>
+      </label>
+      {% if meural_enabled %}
+        <fieldset class="plain mode-choices">
+          <label class="switch-row">
+            <input type="radio" name="meural_mode" value="cloud" {{ 'checked' if not local_mode }}>
+            <span>
+              <strong>Meural Cloud mode</strong><br>
+              <small class="muted">Sync albums and views as playlists on your Canvas, through the Meural cloud: <em>Sync
+                with Meural</em> on the Manage page and <em>Sync all views</em>. Needs your Meural account.</small>
+            </span>
+          </label>
+          <label class="switch-row">
+            <input type="radio" name="meural_mode" value="local" {{ 'checked' if local_mode }}>
+            <span>
+              <strong>Meural Local mode</strong><br>
+              <small class="muted">The slideshow on the Views page and <em>Show on Canvas</em> on the Manage page, straight
+                to the Canvas over your own network. No Meural account needed. Playlists already on the Canvas stay there.</small>
+            </span>
+          </label>
+        </fieldset>
+      {% endif %}
+      {% if meural_running %}<p class="flash error">A Meural sync is running. It finishes even if you switch the integration off.</p>{% endif %}
+    </form>
+
+    {% if meural_enabled and not local_mode %}
       <h2 id="account">Meural Account</h2>
-      <p class="muted">Needed to publish views (sets of albums) as playlists, which goes through the Meural cloud. Showing photos on a Canvas
-        on your network (Meural Local IP, below) works without it.</p>
+      <p class="muted">Cloud mode syncs albums and views to playlists through the Meural cloud, with the account you
+        use in the Meural app.</p>
       {% if meural_connected %}
         <div class="actions canvas-actions">
           <button form="meural-disconnect" class="toggle" aria-pressed="true" title="Connected to {{ account }}"
@@ -62,10 +98,9 @@ Nothing is deleted from your Meural library, and views stop being sent to the Ca
         </form>
       {% endif %}
 
+    {% elif meural_enabled %}
       <h2 id="local">Meural Local IP</h2>
-      {# first button of the settings form in the page, so Enter in the address field saves (and doesn't "find") #}
-      <button form="meural-settings" class="enter-saves" tabindex="-1" aria-hidden="true">Save settings</button>
-      <p class="muted">For <em>Show on Canvas</em> and the slideshow on the <em>Views</em> page. Photos go straight to the Canvas
+      <p class="muted">Where Local mode finds your Canvas. Photos go straight to the Canvas
         over your own network, without the Meural cloud. The address is under the Canvas's settings, or in your router.</p>
       <div class="local-frames">
         <label>Canvas address{{ 'es' if frames|length > 1 }} <small class="muted">· e.g. 192.168.1.20; separate several with commas</small>
@@ -78,23 +113,9 @@ Nothing is deleted from your Meural library, and views stop being sent to the Ca
       </div>
     {% endif %}
 
-    <form method="post" action="{{ url_for('settings_meural') }}" id="meural-settings" class="integration-switch">
-      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-      <label class="switch-row">
-        <input type="checkbox" name="meural_enabled" value="1" {{ 'checked' if meural_enabled }}>
-        <span>
-          <strong>Meural Canvas integration</strong><br>
-          <small class="muted">Publish views (sets of albums) as playlists on a Meural Canvas. When it's off, the Views page and Meural links are
-            hidden and nothing is sent to Meural. Your Meural login and sync settings are kept, and what's already on
-            the Canvas stays there.</small>{% if meural_connected and meural_enabled %}<br><small class="muted"><a href="{{ url_for('meural_slideshow') }}#views">Open the views</a>.</small>{% endif %}
-        </span>
-      </label>
-      {% if meural_running %}<p class="flash error">A Meural sync is running. It finishes even if you switch the integration off.</p>{% endif %}
-    </form>
-
     <div class="actions settings-save">
       <button form="meural-settings">Save settings</button>
     </div>
   </section>
-  {% if meural_enabled and meural_connected %}{% include "_meural_sync_status.html" %}{% endif %}
+  {% if meural_enabled and meural_connected and not local_mode %}{% include "_meural_sync_status.html" %}{% endif %}
 {% endblock %}

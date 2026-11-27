@@ -30,25 +30,6 @@
         <p class="muted">You have the latest version{% if check.latest %} ({{ check.latest }} is the newest on GitHub){% else %}: no versions are published on GitHub yet{% endif %}.</p>
       {% endif %}
     {% endif %}
-
-    <h2>GitHub access</h2>
-    {% if token_from_env %}
-      <p class="muted">Using the token from the <code>PHOTO_GRID_GITHUB_TOKEN</code> setting.</p>
-    {% else %}
-      <form method="post" action="{{ url_for('settings_update') }}">
-        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-        <p class="muted">Not needed for the public repository. Add a token only if updates come from a private
-          repository, or GitHub limits how often you can check: a <em>fine-grained</em> token (GitHub Settings → Developer
-          settings) for that repository only, with <em>Contents: Read-only</em>. It's stored in this site's database.</p>
-        <label>GitHub token {% if token_saved %}<small class="muted">(a token is saved)</small>{% endif %}
-          <input type="password" name="token" autocomplete="off" placeholder="{{ 'Paste a new token to replace it' if token_saved else 'github_pat_…' }}"></label>
-        <div class="actions">
-          <button name="action" value="token" class="secondary">Save token</button>
-          {% if token_saved %}<button name="action" value="token" class="danger" onclick="this.form.clear.value = '1'">Remove token</button>{% endif %}
-          <input type="hidden" name="clear" value="0">
-        </div>
-      </form>
-    {% endif %}
   </section>
 {% endblock %}
 
