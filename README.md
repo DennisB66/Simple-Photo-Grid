@@ -6,6 +6,7 @@ A small self-hosted web server for uploading photos and publishing them as a pub
 - **Share page** for each photo at `/p/<id>`, with preview metadata for link previews.
 - **Manage page** at `/admin?album=<id>` (password protected): photos are managed one album at a time. Open an album to drag & drop uploads into it, edit titles and captions, publish or unpublish, move a photo to another album, or delete it.
 - **Albums** at `/albums`, one page per album at `/a/<id>`. Every photo is in exactly one album. Create albums on the Manage page, rename the open album by typing the new name in the album name box and clicking *Rename Album* (next to *Create album*), and pick a cover with *Make cover*. An album only appears publicly once at least one of its photos is published. *Delete album* deletes the album together with its photos (after asking); an album synced with Meural has to be unsynced from Meural first.
+- Photos are **stored under their own filename** (made safe for any file system). Uploading a file with the same name as a stored photo replaces that photo: it gets the new file and keeps its title, caption and publish state, and moves to the album you upload into. The name is compared without case and extension, so `IMG_1234.JPG` or `IMG_1234.png` also replaces `IMG_1234.jpg`. A photo synced to Meural gets its new file there at the next sync. Photos uploaded with earlier versions have generated names; *Settings → Storage* can rename them to their original filenames (a name another photo already has is left alone).
 - New uploads are **drafts** unless you tick *Publish immediately*. Drafts and their image files return 404 to anyone who isn't logged in.
 - **Settings → Appearance** in the admin menu: pick the site's theme, *Automatic* (follows each visitor's device), *Light* or *Dark*. It applies to the public pages too.
 - **Settings → Meural** (*Meural Integration*): tick one or both modes. **Meural Cloud mode** syncs albums and views to playlists through the Meural cloud (with your Meural account, *Remove all photos from Canvas* and *Undo* on this page); **Meural Local mode** runs the slideshow and *Show on Canvas* straight over your network (with the Canvas's address under *Meural Local IP*, no account needed). With both ticked you get both; with neither, the Meural integration is off: the Views page and all Meural buttons are hidden, and your Meural login and settings are kept. The page shows the settings of the ticked modes. One *Save settings* button saves it all.
@@ -44,7 +45,7 @@ Setup by hand: `python -m venv .venv`, then `.venv\Scripts\pip install -r requir
 
 ## Data
 
-Everything lives in `data/`: `originals/` (files as uploaded), `thumbs/` (800px JPEG previews), `photos.db` (metadata, password hash), `secret.key` (session signing key). Back up this folder to back up the site.
+Everything lives in `data/`: `originals/` (files as uploaded, under their own filename), `thumbs/` (800px JPEG previews), `photos.db` (metadata, password hash), `secret.key` (session signing key). Back up this folder to back up the site.
 
 ## Run it with Docker (e.g. on a Synology NAS)
 

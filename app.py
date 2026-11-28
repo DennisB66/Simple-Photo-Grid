@@ -6,6 +6,7 @@ import os
 import secrets
 import shutil
 import sqlite3
+import unicodedata
 import subprocess
 import threading
 import time
@@ -25,7 +26,7 @@ import requests
 import meural
 import updater
 
-APP_VERSION = "0.6.3"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.6.4"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -40,6 +41,8 @@ DB_PATH = DATA_DIR / "photos.db"
 SECRET_FILE = DATA_DIR / "secret.key"
 
 ALLOWED_FORMATS = {"JPEG": ".jpg", "PNG": ".png", "GIF": ".gif", "WEBP": ".webp"}
+FORMAT_EXTENSIONS = {"JPEG": {".jpg", ".jpeg", ".jpe", ".jfif"}, "PNG": {".png"}, "GIF": {".gif"},
+                     "WEBP": {".webp"}}
 THUMB_SIZE = (800, 800)
 
 for d in (DATA_DIR, ORIGINALS_DIR, THUMBS_DIR):
@@ -491,18 +494,21 @@ def get_photo_or_404(photo_id):
 
 @app.route("/img/<kind>/<name>")
 def image(kind, name):
-    stem = Path(name).stem
-    if kind not in ("full", "thumb") or len(stem) != 32 or not all(
-            c in "0123456789abcdef" for c in stem):
+    """A photo's file ("full") or thumbnail, by the photo's stored filename. Only names
+    in the database are served."""
+    if kind not in ("full", "thumb"):
         abort(404)
-    photo = get_db().execute("SELECT filename, published FROM photos WHERE filename LIKE ?",
-                             (stem + ".%",)).fetchone()
+    db = get_db()
+    photo = db.execute("SELECT filename, published FROM photos WHERE filename = ?",
+                       (name,)).fetchone()
+    if photo is None and kind == "thumb" and name.lower().endswith(".jpg"):
+        photo = photo_named(db, name[:-4])  # by the thumbnail's own name (name.jpg)
     if photo is None or (not photo["published"] and not is_admin()):
         abort(404)
     if kind == "full":
         resp = send_from_directory(ORIGINALS_DIR, photo["filename"])
     else:
-        resp = send_from_directory(THUMBS_DIR, stem + ".jpg")
+        resp = send_from_directory(THUMBS_DIR, thumb_name(photo["filename"]))
     resp.headers["Cache-Control"] = ("public, max-age=86400" if photo["published"]
                                      else "private, no-store")
     return resp
@@ -612,8 +618,7 @@ def update_album(album_id):
 
 def remove_photo_files(photo):
     """Delete a photo's original and thumbnail (after its row is gone)."""
-    stem = Path(photo["filename"]).stem
-    for path in (ORIGINALS_DIR / photo["filename"], THUMBS_DIR / (stem + ".jpg")):
+    for path in (ORIGINALS_DIR / photo["filename"], THUMBS_DIR / thumb_name(photo["filename"])):
         try:
             path.unlink(missing_ok=True)
         except OSError as e:  # e.g. file still open by a download on Windows
@@ -628,8 +633,94 @@ def album_synced(db, album_id):
         (view_id,)).fetchone())
 
 
+def thumb_name(filename):
+    return Path(filename).stem + ".jpg"
+
+
+WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
+                    *(f"lpt{i}" for i in range(1, 10))}
+IMAGE_EXTENSIONS = {e for exts in FORMAT_EXTENSIONS.values() for e in exts}
+
+
+def clean_filename(original, fmt):
+    """(stem, extension) for storing an upload under its own name, made safe for any
+    file system (also a Windows or NAS share): no folders, none of < > : " / \\ | ? *
+    or control characters, no leading or trailing dots and spaces. The extension is
+    kept when it fits the image's format, otherwise the format's own is used."""
+    name = unicodedata.normalize("NFC", (original or "").replace("\\", "/").rsplit("/", 1)[-1])
+    stem, ext = os.path.splitext(name)
+    if ext.lower() not in FORMAT_EXTENSIONS[fmt]:
+        if ext.lower() not in IMAGE_EXTENSIONS:
+            stem = name  # e.g. "IMG.1234": the dot is part of the name
+        ext = ALLOWED_FORMATS[fmt]
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "", stem)
+    stem = re.sub(r"\s+", " ", stem).strip(" .")[:120].strip(" .")
+    if not stem:
+        stem = "photo"
+    elif stem.lower() in WINDOWS_RESERVED:
+        stem += "_"
+    return stem, ext
+
+
+def photo_named(db, stem, besides=None):
+    """The photo stored under this name, compared without the extension (the thumbnail
+    is name.jpg for any format) and without case (Windows and NAS shares ignore it)."""
+    low = stem.lower()
+    for r in db.execute("SELECT * FROM photos WHERE filename != ?", (besides or "",)):
+        if Path(r["filename"]).stem.lower() == low:
+            return r
+    return None
+
+
+def store_original(stream, original, fmt):
+    """Save an upload in the originals folder under its own filename. A photo with the
+    same name is overwritten. Returns (filename, the photo that had that name or None)."""
+    stem, ext = clean_filename(original, fmt)
+    db = get_db()
+    existing = photo_named(db, stem)
+    filename = stem + ext
+    if existing is not None and existing["filename"].lower() == filename.lower():
+        filename = existing["filename"]  # same file; keep its spelling
+    tmp = ORIGINALS_DIR / f".upload-{uuid.uuid4().hex}.tmp"
+    try:
+        with open(tmp, "wb") as out:
+            shutil.copyfileobj(stream, out)
+        os.replace(tmp, ORIGINALS_DIR / filename)  # in one step: never a half-written photo
+    finally:
+        tmp.unlink(missing_ok=True)
+    if existing is not None and existing["filename"] != filename:  # other extension
+        (ORIGINALS_DIR / existing["filename"]).unlink(missing_ok=True)
+    return filename, existing
+
+
+def forget_meural_copy(db, photo_id):
+    """The photo's file changed: its Meural copy is deleted at the next sync and the new
+    file is uploaded instead."""
+    row = db.execute("SELECT item_id FROM meural_items WHERE photo_id = ?", (photo_id,)).fetchone()
+    if row:
+        drop = json.loads(db_setting(db, "meural_drop_items") or "[]")
+        db_set_setting(db, "meural_drop_items", json.dumps(drop + [row["item_id"]]))
+        db.execute("DELETE FROM meural_items WHERE photo_id = ?", (photo_id,))
+
+
+def make_thumbnail(source, dest):
+    """Thumbnail of an image (or image file): upright (EXIF rotation), transparency
+    flattened onto white. Returns the upright image's (width, height)."""
+    img = source if isinstance(source, Image.Image) else Image.open(source)
+    thumb = ImageOps.exif_transpose(img)
+    size = thumb.size
+    thumb.thumbnail(THUMB_SIZE)
+    if thumb.mode not in ("RGB", "L"):
+        rgba = thumb.convert("RGBA")
+        thumb = Image.new("RGB", rgba.size, "white")
+        thumb.paste(rgba, mask=rgba.split()[3])
+    thumb.save(dest, "JPEG", quality=85, optimize=True)
+    return size
+
+
 def save_upload(file_storage, publish, album_id):
-    """Validate an uploaded file as an image, store it and its thumbnail."""
+    """Validate an uploaded file as an image, store it and its thumbnail. A photo with the
+    same filename is replaced. Returns (photo id, replaced)."""
     try:
         img = Image.open(file_storage.stream)
         img.verify()  # detects truncated/corrupt files
@@ -640,24 +731,28 @@ def save_upload(file_storage, publish, album_id):
     if img.format not in ALLOWED_FORMATS:
         raise ValueError(f"unsupported format {img.format}")
 
-    stem = uuid.uuid4().hex
-    filename = stem + ALLOWED_FORMATS[img.format]
     file_storage.stream.seek(0)
-    file_storage.save(ORIGINALS_DIR / filename)
+    filename, existing = store_original(file_storage.stream, file_storage.filename, img.format)
 
-    # Thumbnail: respect EXIF rotation, flatten transparency onto white.
-    thumb = ImageOps.exif_transpose(img)
-    width, height = thumb.size
-    thumb.thumbnail(THUMB_SIZE)
-    if thumb.mode not in ("RGB", "L"):
-        rgba = thumb.convert("RGBA")
-        thumb = Image.new("RGB", rgba.size, "white")
-        thumb.paste(rgba, mask=rgba.split()[3])
-    thumb.save(THUMBS_DIR / (stem + ".jpg"), "JPEG", quality=85, optimize=True)
+    width, height = make_thumbnail(img, THUMBS_DIR / thumb_name(filename))
 
-    title = Path(file_storage.filename or "").stem.replace("_", " ").replace("-", " ")[:200]
     ts = now()
     db = get_db()
+    if existing is not None:  # same name: this photo gets the new file, keeps its details
+        if thumb_name(existing["filename"]) != thumb_name(filename):
+            (THUMBS_DIR / thumb_name(existing["filename"])).unlink(missing_ok=True)
+        publish_now = publish and not existing["published"]
+        db.execute("UPDATE photos SET filename = ?, original_name = ?, width = ?, height = ?, "
+                   "published = ?, published_at = ? WHERE id = ?",
+                   (filename, file_storage.filename, width, height,
+                    int(publish or existing["published"]),
+                    ts if publish_now else existing["published_at"], existing["id"]))
+        forget_meural_copy(db, existing["id"])
+        set_photo_album(existing["id"], album_id)
+        db.commit()
+        return existing["id"], True
+
+    title = Path(file_storage.filename or "").stem.replace("_", " ").replace("-", " ")[:200]
     cur = db.execute(
         "INSERT INTO photos (filename, original_name, title, width, height, published, "
         "created_at, published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -665,7 +760,7 @@ def save_upload(file_storage, publish, album_id):
          ts if publish else None))
     set_photo_album(cur.lastrowid, album_id)
     db.commit()
-    return cur.lastrowid
+    return cur.lastrowid, False
 
 
 @app.route("/admin/upload", methods=["POST"])
@@ -684,8 +779,10 @@ def upload():
     results = []
     for f in files:
         try:
-            results.append({"name": f.filename, "ok": True,
-                            "id": save_upload(f, publish, album_id)})
+            photo_id, replaced = save_upload(f, publish, album_id)
+            results.append({"name": f.filename, "ok": True, "id": photo_id, "replaced": replaced})
+            if replaced:
+                flash(f"{f.filename}: replaced the photo with the same name.", "ok")
         except ValueError as e:
             results.append({"name": f.filename, "ok": False, "error": str(e)})
     if request.headers.get("X-Requested-With") == "fetch":
@@ -941,11 +1038,72 @@ def move_old_photos():
         STORAGE_MOVE["running"] = False
 
 
+GENERATED_NAME = re.compile(r"^[0-9a-f]{32}$")  # how uploads were named in earlier versions
+
+
+def photos_with_generated_names(db):
+    """Photos still stored under a generated name, that have an original name to use."""
+    return [r for r in db.execute("SELECT id, filename, original_name FROM photos ORDER BY id")
+            if GENERATED_NAME.match(Path(r["filename"]).stem) and (r["original_name"] or "").strip()]
+
+
+def rename_to_original_names():
+    """Give photos stored under a generated name their original filename (the file and
+    its thumbnail). Never overwrites; a photo whose file is missing is left as it is.
+    A photo whose original name another photo already has keeps its name too, since
+    renaming it would overwrite that one. Returns (renamed, missing, taken)."""
+    db = get_db()
+    formats = {ext: fmt for fmt, ext in ALLOWED_FORMATS.items()}
+    renamed = skipped = taken = 0
+    for r in photos_with_generated_names(db):
+        old = r["filename"]
+        fmt = formats.get(Path(old).suffix.lower())
+        if fmt is None or not (ORIGINALS_DIR / old).is_file():
+            skipped += 1
+            continue
+        stem, ext = clean_filename(r["original_name"], fmt)
+        new = stem + ext
+        if photo_named(db, stem, besides=old) is not None or (ORIGINALS_DIR / new).exists()                 or (THUMBS_DIR / thumb_name(new)).exists():
+            taken += 1  # another photo has that name: renaming would overwrite it
+            continue
+        try:
+            os.rename(ORIGINALS_DIR / old, ORIGINALS_DIR / new)
+        except OSError as e:
+            app.logger.warning("Could not rename %s: %s", old, e)
+            skipped += 1
+            continue
+        thumb_old, thumb_new = THUMBS_DIR / thumb_name(old), THUMBS_DIR / thumb_name(new)
+        if thumb_old.is_file() and not thumb_new.exists():
+            try:
+                os.rename(thumb_old, thumb_new)
+            except OSError as e:  # the photo still works; its thumbnail is made again below
+                app.logger.warning("Could not rename %s: %s", thumb_old, e)
+        db.execute("UPDATE photos SET filename = ? WHERE id = ?", (new, r["id"]))
+        db.commit()
+        if not thumb_new.is_file():
+            make_thumbnail(ORIGINALS_DIR / new, thumb_new)
+        renamed += 1
+    return renamed, skipped, taken
+
+
 @app.route("/admin/settings/storage", methods=["GET", "POST"])
 @login_required
 def settings_storage():
     if request.method == "POST":
-        if request.form.get("action") != "move":
+        action = request.form.get("action")
+        if action == "rename":
+            if STORAGE_MOVE["running"]:
+                flash("Photos are being moved. Try again when that's done.", "error")
+            else:
+                renamed, skipped, taken = rename_to_original_names()
+                flash(f"{renamed} photo{'' if renamed == 1 else 's'} now "
+                      f"{'has its' if renamed == 1 else 'have their'} original filename."
+                      + (f" {skipped} couldn't be renamed (file missing or in use)." if skipped else "")
+                      + (f" {taken} keep their current name, because another photo already has "
+                         "their original name." if taken else ""),
+                      "ok" if not (skipped or taken) else "error")
+            return redirect(url_for("settings_storage"))
+        if action != "move":
             abort(400)
         if not STORAGE_MOVE["running"] and photos_left_behind():
             threading.Thread(target=move_old_photos, daemon=True, name="move-photos").start()
@@ -964,7 +1122,8 @@ def settings_storage():
         from_env=bool(os.environ.get("PHOTO_GRID_PHOTOS")),
         originals=folder_usage(ORIGINALS_DIR), thumbs=folder_usage(THUMBS_DIR),
         free=free, photo_count=photo_count, missing=missing,
-        left_behind=len(photos_left_behind()), move=STORAGE_MOVE)
+        left_behind=len(photos_left_behind()), move=STORAGE_MOVE,
+        generated=len(photos_with_generated_names(db)))
 
 
 @app.template_filter("filesize")
@@ -1206,6 +1365,15 @@ def run_meural_sync(view_ids, job_name, drop_galleries=()):
                 client.delete_gallery(gallery_id)
                 log(f"Deleted old playlist {gallery_id} on Meural.")
             db_set_setting(db, "meural_drop_galleries", None)
+            replaced = json.loads(db_setting(db, "meural_drop_items") or "[]")
+            for item_id in replaced:  # old copies of photos whose file was replaced
+                client.delete_item(item_id)
+                db.execute("DELETE FROM meural_view_items WHERE item_id = ?", (item_id,))
+                db.commit()
+            if replaced:
+                log(f"Deleted {len(replaced)} old cop{'y' if len(replaced) == 1 else 'ies'} of "
+                    "replaced photos on Meural; the new files are uploaded now.")
+            db_set_setting(db, "meural_drop_items", None)
             failed = 0
             for view_id in view_ids:
                 try:

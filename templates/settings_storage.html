@@ -39,6 +39,23 @@
         <code>{{ photos_dir }}/originals</code>{% if left_behind %}; move them over with the button above{% endif %}.</p>
     {% endif %}
 
+    <h2>Filenames</h2>
+    <p class="muted">Photos are stored under the filename they were uploaded with, e.g. <code>IMG_1234.jpg</code>. If that name
+      is already in use, a number is added: <code>IMG_1234 (2).jpg</code>.</p>
+    {% if generated and not move.running %}
+      <div class="update-box">
+        <p><strong>{{ generated }} photo{{ '' if generated == 1 else 's' }}</strong> from before still
+          {{ 'has' if generated == 1 else 'have' }} a generated filename (like <code>3f9c…e1.jpg</code>).</p>
+        <form method="post" action="{{ url_for('settings_storage') }}"
+              onsubmit="return confirm('Rename {{ generated }} photo file(s) in {{ photos_dir }} to their original filenames? Existing files are never overwritten.')">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <button name="action" value="rename">Rename them to their original filenames</button>
+        </form>
+        <small class="muted">Renames the files and their thumbnails in <code>{{ photos_dir }}</code>. Links to those
+          photos' image files change; the photo pages and albums don't.</small>
+      </div>
+    {% endif %}
+
     <h2>Storing photos somewhere else</h2>
     <p class="muted">The photo location is set where the app is started, so it can point at a folder outside the
       container, such as a Synology shared folder. The database stays in <code>{{ data_dir }}</code>.</p>
