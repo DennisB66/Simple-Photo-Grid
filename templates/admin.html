@@ -13,11 +13,6 @@
         <input type="hidden" name="next" value="{{ here }}">
         <input name="title" placeholder="New album name" maxlength="200" required>
         <button>+ Create album</button>
-        {% if album %}
-          {# same text box: renames the open album instead #}
-          <button formaction="{{ url_for('update_album', album_id=album.id) }}" name="action" value="rename"
-                  title="Rename “{{ album.title }}” to the name in the box">Rename Album</button>
-        {% endif %}
       </form>
     </div>
 
@@ -41,7 +36,9 @@
                       title="Upload this album to your Meural Canvas as a playlist">Sync with Meural</button>
             {% endif %}
           {% endif %}
-          {% if album_synced %}
+          {% if album.folder == "" %}
+            <button class="danger" disabled title="This album holds the photos straight in the originals folder, so it can't be deleted">Delete album</button>
+          {% elif album_synced %}
             <button class="danger" disabled title="Synced with Meural: unsync it from Meural first">Delete album</button>
           {% else %}
             <button name="action" value="delete" class="danger"
@@ -89,6 +86,24 @@
       <button id="upload-btn">Upload</button>
     </form>
   </section>
+  {% if album_folder %}
+  <section class="card">
+    <h2>Album folder</h2>
+    <p class="muted">The photos of “{{ album.title }}” are
+      {%- if album.folder == "" %} straight in the folder <code>originals</code> (not in an album's folder)
+      {%- else %} in the folder <code>originals/{{ album.folder }}</code>{% endif %} of the photo storage folder
+      (<code>{{ album_folder }}</code>{{ " in the container" if photos_in_env }}).
+      Put photos in that folder (or delete them there), then sync to bring the album up to date.</p>
+    <form method="post" action="{{ url_for('update_album', album_id=album.id) }}">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label class="check"><input type="checkbox" name="publish" value="1"> Publish photos that are added</label>
+      <div class="actions">
+        <button name="action" value="folder_sync" class="secondary"
+                onclick="return confirm('Add the new photos in the folder to this album, and remove the photos whose file is no longer in it? Removed photos are deleted from the album for good.')">Sync with folder</button>
+      </div>
+    </form>
+  </section>
+  {% endif %}
 
   <section>
     <h2>{{ album.title }}

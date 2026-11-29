@@ -450,7 +450,7 @@ def view_photos(db, view_id, include_drafts):
         (view_id, int(include_drafts))).fetchall()
 
 
-def sync_view(client, db, view_id, originals_dir, author, log):
+def sync_view(client, db, view_id, photo_file, author, log):
     """Make the view's Meural playlist hold exactly the photos of the view's albums."""
     link = db.execute("SELECT * FROM publish_views WHERE id = ?", (view_id,)).fetchone()
     if link is None:
@@ -503,7 +503,7 @@ def sync_view(client, db, view_id, originals_dir, author, log):
 
         def upload():
             log(f"“{title}”: uploading {i}/{len(photos)} {name}")
-            item = str(client.upload_item(str(p["id"]), prepare_jpeg(originals_dir / p["filename"])))
+            item = str(client.upload_item(str(p["id"]), prepare_jpeg(photo_file(p))))
             # record it before anything else can fail, so it's never uploaded twice
             db.execute("INSERT INTO meural_items (photo_id, item_id, meta, uploaded_at) "
                        "VALUES (?, ?, NULL, ?) ON CONFLICT(photo_id) DO UPDATE SET "
@@ -795,8 +795,8 @@ class LocalSlideshow:
     """Shows the photos of one view on the frames, one every `interval` seconds, over the
     local network. Frames that are asleep are skipped (they aren't woken up)."""
 
-    def __init__(self, connect, originals_dir, frames, save):
-        self.connect, self.originals_dir = connect, originals_dir
+    def __init__(self, connect, photo_file, frames, save):
+        self.connect, self.photo_file = connect, photo_file  # photo_file(row) -> Path
         self.frames, self.save = frames, save  # frames() -> [frame]; save(config or None)
         self._lock = threading.Lock()
         self._stop = self._wake = None
@@ -869,7 +869,7 @@ class LocalSlideshow:
                 frames = self.frames()
                 if not frames:
                     raise MeuralError("No Canvas addresses are set.")
-                jpeg = prepare_jpeg(self.originals_dir() / photo["filename"], LOCAL_MAX_EDGE)
+                jpeg = prepare_jpeg(self.photo_file(photo), LOCAL_MAX_EDGE)
                 shown, asleep, errors = show_on_frames(frames, jpeg, skip_sleeping=True)
                 if stop.is_set():
                     break

@@ -11,6 +11,7 @@
           {% if from_env %}<br><small class="muted">set with <code>PHOTO_GRID_PHOTOS</code></small>{% endif %}</td></tr>
       <tr><th></th><td>{{ originals[0] }} photo file{{ '' if originals[0] == 1 else 's' }} · {{ originals[1]|filesize }}
         · thumbnails {{ thumbs[1]|filesize }}{% if free is not none %} · {{ free|filesize }} free{% endif %}</td></tr>
+      <tr><th></th><td><small class="muted">Each album has its own folder in <code>originals/</code>, named after the album. Photos straight in <code>originals/</code> are in the album “Unsorted”.</small></td></tr>
       <tr><th>Database &amp; keys</th><td><code>{{ data_dir }}</code></td></tr>
     </table>
 

@@ -26,7 +26,7 @@ import requests
 import meural
 import updater
 
-APP_VERSION = "0.6.4"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.7"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -128,7 +128,8 @@ def init_db():
                 title       TEXT NOT NULL,
                 description TEXT NOT NULL DEFAULT '',
                 cover_photo_id INTEGER REFERENCES photos(id) ON DELETE SET NULL,
-                created_at  TEXT NOT NULL
+                created_at  TEXT NOT NULL,
+                folder      TEXT  -- its photos are in originals/<folder>/; '' = originals/ itself
             );
             CREATE TABLE IF NOT EXISTS photo_albums (
                 photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
@@ -169,6 +170,8 @@ def init_db():
                 PRIMARY KEY (view_id, item_id)
             );
         """)
+        if "folder" not in [r[1] for r in db.execute("PRAGMA table_info(albums)")]:
+            db.execute("ALTER TABLE albums ADD COLUMN folder TEXT")
         if "on_meural" not in [r[1] for r in db.execute("PRAGMA table_info(publish_views)")]:
             db.execute("ALTER TABLE publish_views ADD COLUMN on_meural INTEGER NOT NULL DEFAULT 1")
         migrate_album_sync(db)
@@ -499,14 +502,15 @@ def image(kind, name):
     if kind not in ("full", "thumb"):
         abort(404)
     db = get_db()
-    photo = db.execute("SELECT filename, published FROM photos WHERE filename = ?",
+    photo = db.execute("SELECT id, filename, published FROM photos WHERE filename = ?",
                        (name,)).fetchone()
     if photo is None and kind == "thumb" and name.lower().endswith(".jpg"):
         photo = photo_named(db, name[:-4])  # by the thumbnail's own name (name.jpg)
     if photo is None or (not photo["published"] and not is_admin()):
         abort(404)
     if kind == "full":
-        resp = send_from_directory(ORIGINALS_DIR, photo["filename"])
+        path = photo_file(photo, db)
+        resp = send_from_directory(path.parent, path.name)
     else:
         resp = send_from_directory(THUMBS_DIR, thumb_name(photo["filename"]))
     resp.headers["Cache-Control"] = ("public, max-age=86400" if photo["published"]
@@ -541,6 +545,8 @@ def admin():
                                  (view_id,)).fetchone() if view_id else None
     return render_template("admin.html", photos=photos, albums=all_albums, album=album,
                            album_synced=album_synced(db, album_id), cloud_on=cloud_mode(),
+                           album_folder=ORIGINALS_DIR / album["folder"] if album["folder"] is not None else None,
+                           photos_in_env=bool(os.environ.get("PHOTO_GRID_PHOTOS")),
                            meural_connected=connected, meural_view=meural_view,
                            sync=MEURAL_SYNC.state)
 
@@ -562,9 +568,15 @@ def create_album():
         flash("Give the album a name.", "error")
         return redirect(safe_next(url_for("admin")))
     db = get_db()
-    cur = db.execute("INSERT INTO albums (title, description, created_at) VALUES (?, ?, ?)",
-                     (title, request.form.get("description", "").strip()[:2000], now()))
+    folder = free_folder_name(db, title)
+    cur = db.execute("INSERT INTO albums (title, description, created_at, folder) "
+                     "VALUES (?, ?, ?, ?)",
+                     (title, request.form.get("description", "").strip()[:2000], now(), folder))
     db.commit()
+    try:
+        (ORIGINALS_DIR / folder).mkdir(exist_ok=True)
+    except OSError as e:  # made again at the first upload
+        app.logger.warning("Could not create %s: %s", folder, e)
     flash(f"Album “{title}” created. Upload photos into it below.", "ok")
     return redirect(url_for("admin", album=cur.lastrowid))
 
@@ -584,28 +596,50 @@ def update_album(album_id):
         else:
             db.execute("UPDATE albums SET title = ?, description = ? WHERE id = ?",
                        (title, request.form.get("description", "").strip()[:2000], album_id))
-            flash("Album saved.", "ok")
-    elif action == "rename":
-        title = request.form.get("title", "").strip()[:200]
-        if not title:
-            flash("Album name can't be empty.", "error")
-        elif title != album["title"]:
-            db.execute("UPDATE albums SET title = ? WHERE id = ?", (title, album_id))
-            flash(f"Album renamed to “{title}”."
+            rename_album_folder(db, album, title)
+            flash("Album saved."
                   + (" Click Resync with Meural to rename its playlist too."
-                     if cloud_mode() and album_synced(db, album_id) else ""), "ok")
+                     if title != album["title"] and cloud_mode() and album_synced(db, album_id)
+                     else ""), "ok")
+    elif action == "folder_sync":
+        try:
+            added, removed, problems = sync_album_folder(db, album,
+                                                         request.form.get("publish") == "1")
+        except OSError as e:
+            flash(f"Not synced: {e.strerror or e}", "error")
+            return redirect(url_for("admin", album=album_id))
+        flash(f"Synced with the folder: {added} photo{'' if added == 1 else 's'} added, "
+              f"{removed} removed."
+              + (" Click Resync with Meural to update its playlist too."
+                 if (added or removed) and cloud_mode() and album_synced(db, album_id) else ""),
+              "ok" if not problems else "error")
+        for msg in problems[:20]:
+            flash(msg, "error")
+        if len(problems) > 20:
+            flash(f"…and {len(problems) - 20} more files that couldn't be added.", "error")
+        return redirect(url_for("admin", album=album_id))
     elif action == "delete":
+        if album["folder"] == ROOT_FOLDER:
+            flash(f"“{album['title']}” holds the photos straight in the originals folder, so it can't "
+                  "be deleted. Delete or move its photos instead.", "error")
+            return redirect(url_for("admin", album=album_id))
         if album_synced(db, album_id):
             flash("This album is synced with Meural. Unsync it from Meural first.", "error")
             return redirect(url_for("admin", album=album_id))
         photos = db.execute("SELECT p.* FROM photos p JOIN photo_albums pa ON pa.photo_id = p.id "
                             "WHERE pa.album_id = ?", (album_id,)).fetchall()
+        files = [(p, photo_file(p, db)) for p in photos]
         db.executemany("DELETE FROM photos WHERE id = ?", [(p["id"],) for p in photos])
         # views holding it just lose it; their playlists drop its photos at the next sync
         db.execute("DELETE FROM albums WHERE id = ?", (album_id,))
         db.commit()
-        for p in photos:
-            remove_photo_files(p)
+        for p, path in files:
+            remove_photo_files(p, path)
+        if album["folder"]:
+            try:
+                (ORIGINALS_DIR / album["folder"]).rmdir()  # only when nothing else is in it
+            except OSError:
+                pass
         n = len(photos)
         flash(f"Album “{album['title']}” deleted"
               + (f", with its {n} photo{'' if n == 1 else 's'}." if n else "."), "ok")
@@ -616,9 +650,10 @@ def update_album(album_id):
     return redirect(url_for("admin", album=album_id))
 
 
-def remove_photo_files(photo):
-    """Delete a photo's original and thumbnail (after its row is gone)."""
-    for path in (ORIGINALS_DIR / photo["filename"], THUMBS_DIR / thumb_name(photo["filename"])):
+def remove_photo_files(photo, original):
+    """Delete a photo's original (its path, from photo_file before the row went) and
+    thumbnail, after its row is gone."""
+    for path in (original, THUMBS_DIR / thumb_name(photo["filename"])):
         try:
             path.unlink(missing_ok=True)
         except OSError as e:  # e.g. file still open by a download on Windows
@@ -631,6 +666,238 @@ def album_synced(db, album_id):
     return bool(view_id and db.execute(
         "SELECT 1 FROM publish_views WHERE id = ? AND on_meural = 1 AND gallery_id IS NOT NULL",
         (view_id,)).fetchone())
+
+
+# ------------------------------------------------------------------ album folders
+# Each album's photos are in a folder of their own, originals/<album folder>/, named
+# after the album. Thumbnails stay together in thumbs/. The "Unsorted" album is virtual:
+# it has no folder of its own and holds the photos straight in originals/.
+
+ROOT_FOLDER = ""  # albums.folder of the Unsorted album
+
+
+def ensure_unsorted_album():
+    """There's always an album for the photos straight in originals/: "Unsorted". An
+    album already called that becomes it (its photos are moved back from its own
+    folder, if it had one). Returns its id."""
+    with closing(connect_db()) as db:
+        row = db.execute("SELECT id FROM albums WHERE folder = ?", (ROOT_FOLDER,)).fetchone()
+        if row:
+            return row[0]
+        row = db.execute("SELECT id, folder FROM albums WHERE title = 'Unsorted' "
+                         "ORDER BY id LIMIT 1").fetchone()
+        if row is None:
+            album_id = db.execute(
+                "INSERT INTO albums (title, description, created_at, folder) VALUES (?, ?, ?, ?)",
+                ("Unsorted", "Photos straight in the originals folder, not in an album folder.",
+                 now(), ROOT_FOLDER)).lastrowid
+        else:
+            album_id, old = row["id"], row["folder"]
+            db.execute("UPDATE albums SET folder = ? WHERE id = ?", (ROOT_FOLDER, album_id))
+            if old and (ORIGINALS_DIR / old).is_dir():
+                for f in (ORIGINALS_DIR / old).iterdir():
+                    if f.is_file() and not (ORIGINALS_DIR / f.name).exists():
+                        try:
+                            shutil.move(str(f), str(ORIGINALS_DIR / f.name))
+                        except OSError as e:
+                            app.logger.warning("Could not move %s back: %s", f, e)
+                try:
+                    (ORIGINALS_DIR / old).rmdir()
+                except OSError:
+                    pass
+        db.commit()
+        return album_id
+
+
+def clean_folder_name(title):
+    """An album title made safe as a folder name on any file system (see clean_filename)."""
+    name = unicodedata.normalize("NFC", title or "")
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "", name)
+    name = re.sub(r"\s+", " ", name).strip(" .")[:100].strip(" .")
+    if not name:
+        return "Album"
+    return name + "_" if name.lower() in WINDOWS_RESERVED else name
+
+
+def free_folder_name(db, title, album_id=None):
+    """A folder name for the album titled `title` that no other album (or anything else
+    in originals/) has; case is ignored, as Windows and NAS shares do."""
+    own = None
+    if album_id is not None:
+        row = db.execute("SELECT folder FROM albums WHERE id = ?", (album_id,)).fetchone()
+        own = (row[0] or "").lower() if row else None
+    taken = {r[0].lower() for r in db.execute(
+        "SELECT folder FROM albums WHERE folder IS NOT NULL AND id != ?", (album_id or 0,))}
+    base = clean_folder_name(title)
+    name, n = base, 2
+    while name.lower() in taken or (name.lower() != own and (ORIGINALS_DIR / name).exists()):
+        name, n = f"{base} ({n})", n + 1
+    return name
+
+
+def album_dir(db, album_id):
+    """The album's folder (made if needed)."""
+    row = db.execute("SELECT title, folder FROM albums WHERE id = ?", (album_id,)).fetchone()
+    folder = row["folder"]
+    if folder is None:
+        folder = free_folder_name(db, row["title"], album_id)
+        db.execute("UPDATE albums SET folder = ? WHERE id = ?", (folder, album_id))
+    path = ORIGINALS_DIR / folder
+    path.mkdir(exist_ok=True)
+    return path
+
+
+def photo_file(photo, db=None):
+    """Where a photo's original is: in its album's folder, or straight in originals/ for
+    a photo that hasn't been moved into one yet. `photo` needs "id" and "filename"."""
+    own = db is None
+    db = db or connect_db()
+    try:
+        row = db.execute("SELECT a.folder FROM photo_albums pa JOIN albums a ON a.id = pa.album_id "
+                         "WHERE pa.photo_id = ?", (photo["id"],)).fetchone()
+    finally:
+        if own:
+            db.close()
+    loose = ORIGINALS_DIR / photo["filename"]
+    if not (row and row[0]):
+        return loose
+    path = ORIGINALS_DIR / row[0] / photo["filename"]
+    return loose if not path.is_file() and loose.is_file() else path
+
+
+def rename_album_folder(db, album, title):
+    """Give the album's folder its new title. If that fails (e.g. a file in it is open),
+    the folder keeps its old name; everything still works."""
+    old = album["folder"]
+    new = free_folder_name(db, title, album["id"])
+    if not old or new == old:
+        return
+    try:
+        if (ORIGINALS_DIR / old).is_dir():
+            (ORIGINALS_DIR / old).rename(ORIGINALS_DIR / new)
+        db.execute("UPDATE albums SET folder = ? WHERE id = ?", (new, album["id"]))
+    except OSError as e:
+        app.logger.warning("Could not rename folder %s to %s: %s", old, new, e)
+        flash(f"The album's folder is still called “{old}”: it couldn't be renamed "
+              f"({e.strerror or e}).", "error")
+
+
+def move_photo_file(db, photo, album_id):
+    """Move a photo's original into the folder of the album it's moving to."""
+    src = photo_file(photo, db)
+    dest = album_dir(db, album_id) / photo["filename"]
+    if src == dest or not src.is_file():
+        return
+    if dest.exists():
+        raise OSError(f"“{dest.name}” is already in that album's folder")
+    shutil.move(str(src), str(dest))
+
+
+def sync_album_folder(db, album, publish):
+    """Make the album match its folder: photos whose file is no longer in the folder are
+    removed, and image files put in the folder (e.g. over the network share) are added.
+    Returns (added, removed, [problem messages]). Raises OSError when the folder isn't
+    there, or is empty while the album has photos (e.g. a shared folder that isn't
+    mounted), rather than removing everything."""
+    folder = ORIGINALS_DIR / (album["folder"] or "")
+    if album["folder"] is None or not folder.is_dir():
+        raise OSError(f"the album's folder {folder} isn't there.")
+    files = sorted((f for f in folder.iterdir() if f.is_file() and not f.name.startswith(".")
+                    and f.suffix.lower() in IMAGE_EXTENSIONS), key=lambda f: f.name.lower())
+    photos = db.execute("SELECT p.* FROM photos p JOIN photo_albums pa ON pa.photo_id = p.id "
+                        "WHERE pa.album_id = ?", (album["id"],)).fetchall()
+    gone = [(ph, path) for ph in photos for path in [photo_file(ph, db)] if not path.is_file()]
+    if photos and not files and len(gone) == len(photos):
+        raise OSError(f"the folder {folder} is empty. Nothing was removed; delete the album "
+                      "if you want all its photos gone.")
+    for ph, path in gone:
+        db.execute("DELETE FROM photos WHERE id = ?", (ph["id"],))
+        db.commit()
+        remove_photo_files(ph, path)
+
+    known = {ph["filename"] for ph in photos} - {ph["filename"] for ph, _ in gone}
+    added, problems = 0, []
+    for f in files:
+        if f.name in known:
+            continue
+        try:
+            with Image.open(f) as img:
+                img.verify()
+            img = Image.open(f)
+        except (UnidentifiedImageError, OSError, SyntaxError):
+            problems.append(f"{f.name}: not a valid image.")
+            continue
+        if img.format not in ALLOWED_FORMATS:
+            img.close()
+            problems.append(f"{f.name}: unsupported format {img.format}.")
+            continue
+        stem, ext = clean_filename(f.name, img.format)
+        other = photo_named(db, stem)
+        if other is not None:
+            img.close()
+            row = db.execute("SELECT a.title FROM photo_albums pa JOIN albums a ON a.id = pa.album_id "
+                             "WHERE pa.photo_id = ?", (other["id"],)).fetchone()
+            problems.append(f"{f.name}: a photo called “{other['filename']}” is already in "
+                            f"“{row['title'] if row else 'another album'}”. Rename the file to add it.")
+            continue
+        try:
+            width, height = make_thumbnail(img, THUMBS_DIR / thumb_name(stem + ext))
+        except OSError as e:
+            problems.append(f"{f.name}: {e}")
+            continue
+        finally:
+            img.close()
+        filename = stem + ext
+        if filename != f.name:  # a name some file systems can't take, or the wrong extension
+            try:
+                if (folder / filename).exists():
+                    raise OSError(f"“{filename}” is already there")
+                f.rename(folder / filename)
+            except OSError as e:
+                (THUMBS_DIR / thumb_name(filename)).unlink(missing_ok=True)
+                problems.append(f"{f.name}: couldn't rename it to “{filename}” ({e.strerror or e}).")
+                continue
+        ts = now()
+        cur = db.execute(
+            "INSERT INTO photos (filename, original_name, title, width, height, published, "
+            "created_at, published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (filename, f.name, Path(f.name).stem.replace("_", " ").replace("-", " ")[:200],
+             width, height, int(publish), ts, ts if publish else None))
+        db.execute("INSERT INTO photo_albums (photo_id, album_id) VALUES (?, ?)",
+                   (cur.lastrowid, album["id"]))
+        db.commit()
+        added += 1
+    return added, len(gone), problems
+
+
+def organize_album_folders():
+    """Give every album a folder and move each photo still straight in originals/ into
+    its album's folder (not those of Unsorted, whose place that is). Runs at start; a
+    photo that can't be moved stays where it is."""
+    with closing(connect_db()) as db:
+        for a in db.execute("SELECT id, title FROM albums WHERE folder IS NULL ORDER BY id").fetchall():
+            db.execute("UPDATE albums SET folder = ? WHERE id = ?",
+                       (free_folder_name(db, a["title"], a["id"]), a["id"]))
+            db.commit()
+        for a in db.execute("SELECT folder FROM albums").fetchall():
+            try:
+                (ORIGINALS_DIR / a["folder"]).mkdir(exist_ok=True)
+            except OSError as e:
+                app.logger.warning("Could not create %s: %s", a["folder"], e)
+        rows = db.execute("SELECT p.filename, a.folder FROM photos p "
+                          "JOIN photo_albums pa ON pa.photo_id = p.id "
+                          "JOIN albums a ON a.id = pa.album_id").fetchall()
+        moved = 0
+        for r in rows:
+            src, dest = ORIGINALS_DIR / r["filename"], ORIGINALS_DIR / r["folder"] / r["filename"]
+            if src.is_file() and not dest.exists():
+                try:
+                    shutil.move(str(src), str(dest))
+                    moved += 1
+                except OSError as e:
+                    app.logger.warning("Could not move %s into %s: %s", r["filename"], r["folder"], e)
+        if moved:
+            print(f"Moved {moved} photo{'' if moved == 1 else 's'} into album folders.")
 
 
 def thumb_name(filename):
@@ -672,24 +939,27 @@ def photo_named(db, stem, besides=None):
     return None
 
 
-def store_original(stream, original, fmt):
-    """Save an upload in the originals folder under its own filename. A photo with the
-    same name is overwritten. Returns (filename, the photo that had that name or None)."""
+def store_original(stream, original, fmt, album_id):
+    """Save an upload in the album's folder under its own filename. A photo with the
+    same name (in any album) is overwritten. Returns (filename, the photo that had that
+    name or None)."""
     stem, ext = clean_filename(original, fmt)
     db = get_db()
     existing = photo_named(db, stem)
+    folder = album_dir(db, album_id)
+    old_path = photo_file(existing, db) if existing is not None else None
     filename = stem + ext
     if existing is not None and existing["filename"].lower() == filename.lower():
         filename = existing["filename"]  # same file; keep its spelling
-    tmp = ORIGINALS_DIR / f".upload-{uuid.uuid4().hex}.tmp"
+    tmp = folder / f".upload-{uuid.uuid4().hex}.tmp"
     try:
         with open(tmp, "wb") as out:
             shutil.copyfileobj(stream, out)
-        os.replace(tmp, ORIGINALS_DIR / filename)  # in one step: never a half-written photo
+        os.replace(tmp, folder / filename)  # in one step: never a half-written photo
     finally:
         tmp.unlink(missing_ok=True)
-    if existing is not None and existing["filename"] != filename:  # other extension
-        (ORIGINALS_DIR / existing["filename"]).unlink(missing_ok=True)
+    if old_path is not None and old_path != folder / filename:  # other extension or album
+        old_path.unlink(missing_ok=True)
     return filename, existing
 
 
@@ -732,7 +1002,8 @@ def save_upload(file_storage, publish, album_id):
         raise ValueError(f"unsupported format {img.format}")
 
     file_storage.stream.seek(0)
-    filename, existing = store_original(file_storage.stream, file_storage.filename, img.format)
+    filename, existing = store_original(file_storage.stream, file_storage.filename, img.format,
+                                        album_id)
 
     width, height = make_thumbnail(img, THUMBS_DIR / thumb_name(filename))
 
@@ -818,7 +1089,7 @@ def update_photo(photo_id):
             flash("Add your Canvas's address first, under Settings → Meural (Meural Local IP).", "error")
         else:
             try:
-                jpeg = meural.prepare_jpeg(ORIGINALS_DIR / photo["filename"], meural.LOCAL_MAX_EDGE)
+                jpeg = meural.prepare_jpeg(photo_file(photo, db), meural.LOCAL_MAX_EDGE)
                 shown, _, errors = meural.show_on_frames(frames, jpeg)
             except OSError as e:
                 shown, errors = [], [f"Can't read the photo file: {e}"]
@@ -830,9 +1101,14 @@ def update_photo(photo_id):
         target = album_from_form("move_to")
         if target is None:
             abort(400)
-        set_photo_album(photo_id, target)
         title = db.execute("SELECT title FROM albums WHERE id = ?", (target,)).fetchone()["title"]
-        flash(f"Moved to “{title}”.", "ok")
+        try:
+            move_photo_file(db, photo, target)
+        except OSError as e:
+            flash(f"Not moved: {e.strerror or e}.", "error")
+        else:
+            set_photo_album(photo_id, target)
+            flash(f"Moved to “{title}”.", "ok")
     elif action == "cover":
         album_id = request.form.get("album_id", type=int)
         if not db.execute("SELECT 1 FROM photo_albums WHERE photo_id = ? AND album_id = ?",
@@ -848,9 +1124,10 @@ def update_photo(photo_id):
         db.execute("UPDATE photos SET published = 0 WHERE id = ?", (photo_id,))
         flash("Unpublished - it's now hidden from the public grid.", "ok")
     elif action == "delete":
+        original = photo_file(photo, db)
         db.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
         db.commit()  # photo is gone from the site even if file removal fails below
-        remove_photo_files(photo)
+        remove_photo_files(photo, original)
         flash("Deleted.", "ok")
     else:
         abort(400)
@@ -992,7 +1269,7 @@ def folder_usage(folder):
     """(file count, bytes) of a folder, 0/0 if it doesn't exist."""
     count = size = 0
     if folder.is_dir():
-        for f in folder.iterdir():
+        for f in folder.rglob("*"):
             if f.is_file() and not f.name.startswith("."):
                 count += 1
                 size += f.stat().st_size
@@ -1003,7 +1280,7 @@ def photos_left_behind():
     """Photo files still in the old location after PHOTO_GRID_PHOTOS was set."""
     if PHOTOS_DIR.resolve() == DATA_DIR.resolve() or not OLD_ORIGINALS_DIR.is_dir():
         return []
-    return [f for f in OLD_ORIGINALS_DIR.iterdir() if f.is_file() and not f.name.startswith(".")]
+    return [f for f in OLD_ORIGINALS_DIR.rglob("*") if f.is_file() and not f.name.startswith(".")]
 
 
 STORAGE_MOVE = {"running": False, "done": 0, "total": 0, "error": None, "finished": None}
@@ -1014,7 +1291,7 @@ def move_old_photos():
     Files that already exist at the destination are left in place (not overwritten)."""
     STORAGE_MOVE.update(running=True, done=0, error=None, finished=None)
     try:
-        jobs = [(f, ORIGINALS_DIR / f.name) for f in photos_left_behind()]
+        jobs = [(f, ORIGINALS_DIR / f.relative_to(OLD_ORIGINALS_DIR)) for f in photos_left_behind()]
         if OLD_THUMBS_DIR.is_dir():
             jobs += [(f, THUMBS_DIR / f.name) for f in OLD_THUMBS_DIR.iterdir()
                      if f.is_file() and not f.name.startswith(".")]
@@ -1024,8 +1301,10 @@ def move_old_photos():
             if dest.exists():
                 skipped += 1  # never overwrite; the old copy stays for you to check
             else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(src), str(dest))
             STORAGE_MOVE["done"] += 1
+        organize_album_folders()
         moved = len(jobs) - skipped
         STORAGE_MOVE["finished"] = (
             f"Moved {moved} file{'' if moved == 1 else 's'}"
@@ -1058,16 +1337,18 @@ def rename_to_original_names():
     for r in photos_with_generated_names(db):
         old = r["filename"]
         fmt = formats.get(Path(old).suffix.lower())
-        if fmt is None or not (ORIGINALS_DIR / old).is_file():
+        src = photo_file(r, db)
+        if fmt is None or not src.is_file():
             skipped += 1
             continue
         stem, ext = clean_filename(r["original_name"], fmt)
         new = stem + ext
-        if photo_named(db, stem, besides=old) is not None or (ORIGINALS_DIR / new).exists()                 or (THUMBS_DIR / thumb_name(new)).exists():
+        if photo_named(db, stem, besides=old) is not None or (src.parent / new).exists() \
+                or (THUMBS_DIR / thumb_name(new)).exists():
             taken += 1  # another photo has that name: renaming would overwrite it
             continue
         try:
-            os.rename(ORIGINALS_DIR / old, ORIGINALS_DIR / new)
+            os.rename(src, src.parent / new)
         except OSError as e:
             app.logger.warning("Could not rename %s: %s", old, e)
             skipped += 1
@@ -1081,7 +1362,7 @@ def rename_to_original_names():
         db.execute("UPDATE photos SET filename = ? WHERE id = ?", (new, r["id"]))
         db.commit()
         if not thumb_new.is_file():
-            make_thumbnail(ORIGINALS_DIR / new, thumb_new)
+            make_thumbnail(src.parent / new, thumb_new)
         renamed += 1
     return renamed, skipped, taken
 
@@ -1110,8 +1391,8 @@ def settings_storage():
         return redirect(url_for("settings_storage"))
     db = get_db()
     photo_count = db.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
-    missing = sum(1 for r in db.execute("SELECT filename FROM photos")
-                  if not (ORIGINALS_DIR / r["filename"]).is_file())
+    missing = sum(1 for r in db.execute("SELECT id, filename FROM photos").fetchall()
+                  if not photo_file(r, db).is_file())
     try:
         free = shutil.disk_usage(PHOTOS_DIR).free
     except OSError:
@@ -1184,7 +1465,7 @@ def save_slideshow(config):
         db.close()
 
 
-CANVAS_SLIDESHOW = meural.LocalSlideshow(connect_db, lambda: ORIGINALS_DIR, canvas_frames,
+CANVAS_SLIDESHOW = meural.LocalSlideshow(connect_db, photo_file, canvas_frames,
                                          save_slideshow)
 SLIDESHOW_INTERVALS = [(30, "30 seconds"), (60, "1 minute"), (120, "2 minutes"),
                        (300, "5 minutes"), (600, "10 minutes"), (900, "15 minutes"),
@@ -1377,7 +1658,7 @@ def run_meural_sync(view_ids, job_name, drop_galleries=()):
             failed = 0
             for view_id in view_ids:
                 try:
-                    meural.sync_view(client, db, view_id, ORIGINALS_DIR, author, log)
+                    meural.sync_view(client, db, view_id, photo_file, author, log)
                 except meural.AuthError:
                     raise
                 except meural.PartialSync:
@@ -1743,17 +2024,17 @@ def one_album_per_photo():
         loose = [r[0] for r in db.execute(
             "SELECT id FROM photos WHERE id NOT IN (SELECT photo_id FROM photo_albums)")]
         if loose:
-            row = db.execute("SELECT id FROM albums WHERE title = 'Unsorted'").fetchone()
-            album_id = row[0] if row else db.execute(
-                "INSERT INTO albums (title, description, created_at) VALUES (?, ?, ?)",
-                ("Unsorted", "Photos that weren't in an album yet.", now())).lastrowid
+            album_id = db.execute("SELECT id FROM albums WHERE folder = ?",
+                                  (ROOT_FOLDER,)).fetchone()[0]
             db.executemany("INSERT INTO photo_albums (photo_id, album_id) VALUES (?, ?)",
                            [(pid, album_id) for pid in loose])
         db.commit()
 
 
 init_db()
+ensure_unsorted_album()
 one_album_per_photo()
+organize_album_folders()
 
 if __name__ == "__main__":
     host = os.environ.get("PHOTO_GRID_HOST", "127.0.0.1")
