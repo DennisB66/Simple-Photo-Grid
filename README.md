@@ -68,3 +68,7 @@ Without a copied `data/` folder, set `PHOTO_GRID_PASSWORD` in `docker-compose.ym
 ## Putting it on the internet
 
 The built-in server (Waitress) is production-grade, but put it behind HTTPS before exposing it, otherwise your admin password travels in plain text. Easy options are Caddy (`caddy reverse-proxy --from photos.example.com --to localhost:8000`, which gets certificates automatically), a Cloudflare Tunnel, or Tailscale Funnel.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
