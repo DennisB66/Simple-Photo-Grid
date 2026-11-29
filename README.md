@@ -45,7 +45,9 @@ Setup by hand: `python -m venv .venv`, then `.venv\Scripts\pip install -r requir
 
 ## Data
 
-Everything lives in `data/`: `originals/` (files as uploaded, under their own filename, in one folder per album named after it; renaming an album renames its folder. The album *Unsorted* has no folder of its own: it holds the photos straight in `originals/`). You can also add or delete photos straight in an album's folder (e.g. over the NAS share) and click *Sync with folder* on the album's Manage page: new image files are added to the album, and photos whose file is gone are removed, `thumbs/` (800px JPEG previews), `photos.db` (metadata, password hash), `secret.key` (session signing key). Back up this folder to back up the site.
+Everything lives in `data/`: `originals/` (files as uploaded, under their own filename, in one folder per album named after it; renaming an album renames its folder. The album `<unsorted>` has no folder of its own: it holds the photos straight in `originals/`, and its name can't be changed), `thumbs/` (800px JPEG previews), `photos.db` (metadata, password hash), `secret.key` (session signing key). Back up this folder to back up the site.
+
+You can also add or delete photos straight in an album's folder (e.g. over the NAS share) and click *Sync with folder* on the album's Manage page: new image files are added to the album, and photos whose file is gone are removed.
 
 ## Run it with Docker (e.g. on a Synology NAS)
 

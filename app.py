@@ -26,7 +26,7 @@ import requests
 import meural
 import updater
 
-APP_VERSION = "0.7"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.7.1"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -567,6 +567,10 @@ def create_album():
     if not title:
         flash("Give the album a name.", "error")
         return redirect(safe_next(url_for("admin")))
+    if is_unsorted_title(title):
+        flash(f"“{UNSORTED_TITLE}” is the name of the album for the photos straight in the "
+              "originals folder. Choose another name.", "error")
+        return redirect(safe_next(url_for("admin")))
     db = get_db()
     folder = free_folder_name(db, title)
     cur = db.execute("INSERT INTO albums (title, description, created_at, folder) "
@@ -591,8 +595,13 @@ def update_album(album_id):
     action = request.form.get("action")
     if action == "save":
         title = request.form.get("title", "").strip()[:200]
+        if album["folder"] == ROOT_FOLDER:
+            title = UNSORTED_TITLE  # its name can't be changed; the description can
         if not title:
             flash("Album name can't be empty.", "error")
+        elif is_unsorted_title(title) and album["folder"] != ROOT_FOLDER:
+            flash(f"“{UNSORTED_TITLE}” is the name of the album for the photos straight in the "
+                  "originals folder. Choose another name.", "error")
         else:
             db.execute("UPDATE albums SET title = ?, description = ? WHERE id = ?",
                        (title, request.form.get("description", "").strip()[:2000], album_id))
@@ -670,30 +679,41 @@ def album_synced(db, album_id):
 
 # ------------------------------------------------------------------ album folders
 # Each album's photos are in a folder of their own, originals/<album folder>/, named
-# after the album. Thumbnails stay together in thumbs/. The "Unsorted" album is virtual:
-# it has no folder of its own and holds the photos straight in originals/.
+# after the album. Thumbnails stay together in thumbs/. The "<unsorted>" album is
+# virtual: it has no folder of its own and holds the photos straight in originals/.
+# Its name is fixed, and no other album can take it.
 
-ROOT_FOLDER = ""  # albums.folder of the Unsorted album
+ROOT_FOLDER = ""  # albums.folder of the <unsorted> album
+UNSORTED_TITLE = "<unsorted>"
+
+
+def is_unsorted_title(title):
+    return (title or "").strip().lower() == UNSORTED_TITLE
 
 
 def ensure_unsorted_album():
-    """There's always an album for the photos straight in originals/: "Unsorted". An
-    album already called that becomes it (its photos are moved back from its own
-    folder, if it had one). Returns its id."""
+    """There's always an album for the photos straight in originals/: "<unsorted>", by
+    that name. An album already called that (or "Unsorted", its name in v0.7) becomes
+    it; its photos are moved back from its own folder, if it had one. Returns its id."""
     with closing(connect_db()) as db:
         row = db.execute("SELECT id FROM albums WHERE folder = ?", (ROOT_FOLDER,)).fetchone()
         if row:
+            db.execute("UPDATE albums SET title = ? WHERE id = ? AND title != ?",
+                       (UNSORTED_TITLE, row[0], UNSORTED_TITLE))
+            db.commit()
             return row[0]
-        row = db.execute("SELECT id, folder FROM albums WHERE title = 'Unsorted' "
-                         "ORDER BY id LIMIT 1").fetchone()
+        row = db.execute("SELECT id, folder FROM albums WHERE lower(title) IN (?, 'unsorted') "
+                         "ORDER BY lower(title) = ? DESC, id LIMIT 1",
+                         (UNSORTED_TITLE, UNSORTED_TITLE)).fetchone()
         if row is None:
             album_id = db.execute(
                 "INSERT INTO albums (title, description, created_at, folder) VALUES (?, ?, ?, ?)",
-                ("Unsorted", "Photos straight in the originals folder, not in an album folder.",
+                (UNSORTED_TITLE, "Photos straight in the originals folder, not in an album folder.",
                  now(), ROOT_FOLDER)).lastrowid
         else:
             album_id, old = row["id"], row["folder"]
-            db.execute("UPDATE albums SET folder = ? WHERE id = ?", (ROOT_FOLDER, album_id))
+            db.execute("UPDATE albums SET folder = ?, title = ? WHERE id = ?",
+                       (ROOT_FOLDER, UNSORTED_TITLE, album_id))
             if old and (ORIGINALS_DIR / old).is_dir():
                 for f in (ORIGINALS_DIR / old).iterdir():
                     if f.is_file() and not (ORIGINALS_DIR / f.name).exists():
@@ -872,7 +892,7 @@ def sync_album_folder(db, album, publish):
 
 def organize_album_folders():
     """Give every album a folder and move each photo still straight in originals/ into
-    its album's folder (not those of Unsorted, whose place that is). Runs at start; a
+    its album's folder (not those of <unsorted>, whose place that is). Runs at start; a
     photo that can't be moved stays where it is."""
     with closing(connect_db()) as db:
         for a in db.execute("SELECT id, title FROM albums WHERE folder IS NULL ORDER BY id").fetchall():
@@ -2015,7 +2035,7 @@ def http_error(e):
 
 def one_album_per_photo():
     """Every photo is in exactly one album: keep the first album of photos that
-    were in several, and put photos without an album into "Unsorted"."""
+    were in several, and put photos without an album into "<unsorted>"."""
     with closing(connect_db()) as db:
         db.execute("DELETE FROM photo_albums WHERE rowid NOT IN "
                    "(SELECT MIN(rowid) FROM photo_albums GROUP BY photo_id)")

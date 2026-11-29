@@ -19,7 +19,12 @@
     {% if album %}
       <form method="post" action="{{ url_for('update_album', album_id=album.id) }}" class="album-edit">
         <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-        <label>Album name <input name="title" value="{{ album.title }}" maxlength="200" required></label>
+        {% if album.folder == "" %}
+          <label>Album name <input name="title" value="{{ album.title }}" readonly
+                 title="This album holds the photos straight in the originals folder; its name can't be changed"></label>
+        {% else %}
+          <label>Album name <input name="title" value="{{ album.title }}" maxlength="200" required></label>
+        {% endif %}
         <label>Description <textarea name="description" rows="2" maxlength="2000">{{ album.description }}</textarea></label>
         <div class="actions">
           <button name="action" value="save">Save album</button>
