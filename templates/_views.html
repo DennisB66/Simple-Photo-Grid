@@ -31,7 +31,7 @@
         playlist follows the next time you sync.{{ ' Only published photos are used unless you tick <em>Include drafts</em>.'|safe if not local_on }}</p>
       {% if not connected %}
         <p class="flash">To sync views to Meural, connect your Meural account in
-          <a href="{{ url_for('settings_meural') }}#account">Settings → Meural</a>.</p>
+          <a href="{{ url_for('settings_meural') }}#account">Settings → Meural Integration</a>.</p>
       {% endif %}
     {% endif %}
     {% if device_error %}<p class="flash error">Couldn't load your Canvas frames: {{ device_error }}</p>{% endif %}

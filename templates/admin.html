@@ -51,7 +51,7 @@
           {% endif %}
         </div>
         <small class="muted">
-          {% if album_synced %}Synced with Meural, so it can't be deleted until you unsync it{{ ' (switch Meural Cloud mode on in Settings → Meural)' if not cloud_on }}. {% endif %}
+          {% if album_synced %}Synced with Meural, so it can't be deleted until you unsync it{{ ' (switch Meural Cloud mode on in Settings → Meural Integration)' if not cloud_on }}. {% endif %}
           {% if album.published_count %}Public: {{ album.published_count }} of {{ album.photo_count }} photos are published.
           {% else %}Not public yet. An album appears on the site once at least one of its photos is published.{% endif %}
         </small>
@@ -98,15 +98,8 @@
       {%- if album.folder == "" %} straight in the folder <code>originals</code> (not in an album's folder)
       {%- else %} in the folder <code>originals/{{ album.folder }}</code>{% endif %} of the photo storage folder
       (<code>{{ album_folder }}</code>{{ " in the container" if photos_in_env }}).
-      Put photos in that folder (or delete them there), then sync to bring the album up to date.</p>
-    <form method="post" action="{{ url_for('update_album', album_id=album.id) }}">
-      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-      <label class="check"><input type="checkbox" name="publish" value="1"> Publish photos that are added</label>
-      <div class="actions">
-        <button name="action" value="folder_sync" class="secondary"
-                onclick="return confirm('Add the new photos in the folder to this album, and remove the photos whose file is no longer in it? Removed photos are deleted from the album for good.')">Sync with folder</button>
-      </div>
-    </form>
+      After putting photos in that folder (or deleting them there), click <em>Resync with folders</em> in
+      <a href="{{ url_for('settings_storage') }}#folders">Settings → Storage &amp; Sync</a> to bring the albums up to date.</p>
   </section>
   {% endif %}
 

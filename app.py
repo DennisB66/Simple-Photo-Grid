@@ -26,7 +26,7 @@ import requests
 import meural
 import updater
 
-APP_VERSION = "0.7.1"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.7.2"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -253,9 +253,11 @@ ALBUM_SUMMARY_SQL = """
 
 
 def album_summaries(admin=False):
-    """All albums. Public callers only get albums holding a published photo."""
+    """All albums, for every list and form. Public callers only get albums holding a
+    published photo. The <unsorted> album only shows while it holds photos."""
     rows = get_db().execute(ALBUM_SUMMARY_SQL + " ORDER BY a.title COLLATE NOCASE",
                             {"admin": int(admin)}).fetchall()
+    rows = [r for r in rows if r["folder"] != ROOT_FOLDER or r["photo_count"]]
     return rows if admin else [r for r in rows if r["published_count"]]
 
 
@@ -356,9 +358,9 @@ def meural_enabled():
 
 
 LOCAL_MODE_MSG = ("Meural Cloud mode is off, so albums and views aren't synced to Meural "
-                  "playlists. Switch it on in Settings → Meural to sync.")
+                  "playlists. Switch it on in Settings → Meural Integration to sync.")
 CLOUD_MODE_MSG = ("Meural Local mode is off. The slideshow and Show on Canvas need it "
-                  "(Settings → Meural).")
+                  "(Settings → Meural Integration).")
 
 
 @app.before_request
@@ -533,6 +535,8 @@ def admin():
         return render_template("admin.html", photos=[], albums=[], album=None)
     album = next((a for a in all_albums if a["id"] == album_id), None)
     if album is None:
+        if db.execute("SELECT 1 FROM albums WHERE id = ?", (album_id,)).fetchone():
+            return redirect(url_for("admin"))  # the empty <unsorted> album isn't shown
         abort(404)
     photos = db.execute(
         "SELECT p.* FROM photos p JOIN photo_albums pa ON pa.photo_id = p.id "
@@ -610,23 +614,6 @@ def update_album(album_id):
                   + (" Click Resync with Meural to rename its playlist too."
                      if title != album["title"] and cloud_mode() and album_synced(db, album_id)
                      else ""), "ok")
-    elif action == "folder_sync":
-        try:
-            added, removed, problems = sync_album_folder(db, album,
-                                                         request.form.get("publish") == "1")
-        except OSError as e:
-            flash(f"Not synced: {e.strerror or e}", "error")
-            return redirect(url_for("admin", album=album_id))
-        flash(f"Synced with the folder: {added} photo{'' if added == 1 else 's'} added, "
-              f"{removed} removed."
-              + (" Click Resync with Meural to update its playlist too."
-                 if (added or removed) and cloud_mode() and album_synced(db, album_id) else ""),
-              "ok" if not problems else "error")
-        for msg in problems[:20]:
-            flash(msg, "error")
-        if len(problems) > 20:
-            flash(f"…and {len(problems) - 20} more files that couldn't be added.", "error")
-        return redirect(url_for("admin", album=album_id))
     elif action == "delete":
         if album["folder"] == ROOT_FOLDER:
             flash(f"“{album['title']}” holds the photos straight in the originals folder, so it can't "
@@ -813,21 +800,24 @@ def move_photo_file(db, photo, album_id):
     shutil.move(str(src), str(dest))
 
 
-def sync_album_folder(db, album, publish):
+def sync_album_folder(db, album, publish, trust_folder=False):
     """Make the album match its folder: photos whose file is no longer in the folder are
     removed, and image files put in the folder (e.g. over the network share) are added.
     Returns (added, removed, [problem messages]). Raises OSError when the folder isn't
     there, or is empty while the album has photos (e.g. a shared folder that isn't
-    mounted), rather than removing everything."""
+    mounted), rather than removing everything; with `trust_folder` (the caller checked
+    that the photo storage as a whole is there) a missing or empty folder means its
+    photos are gone."""
     folder = ORIGINALS_DIR / (album["folder"] or "")
-    if album["folder"] is None or not folder.is_dir():
+    if album["folder"] is None or (not folder.is_dir() and not trust_folder):
         raise OSError(f"the album's folder {folder} isn't there.")
-    files = sorted((f for f in folder.iterdir() if f.is_file() and not f.name.startswith(".")
-                    and f.suffix.lower() in IMAGE_EXTENSIONS), key=lambda f: f.name.lower())
+    files = sorted((f for f in folder.iterdir() if f.is_file() and not is_folder_junk(f)
+                    and f.suffix.lower() in IMAGE_EXTENSIONS),
+                   key=lambda f: f.name.lower()) if folder.is_dir() else []
     photos = db.execute("SELECT p.* FROM photos p JOIN photo_albums pa ON pa.photo_id = p.id "
                         "WHERE pa.album_id = ?", (album["id"],)).fetchall()
     gone = [(ph, path) for ph in photos for path in [photo_file(ph, db)] if not path.is_file()]
-    if photos and not files and len(gone) == len(photos):
+    if photos and not files and len(gone) == len(photos) and not trust_folder:
         raise OSError(f"the folder {folder} is empty. Nothing was removed; delete the album "
                       "if you want all its photos gone.")
     for ph, path in gone:
@@ -890,6 +880,218 @@ def sync_album_folder(db, album, publish):
     return added, len(gone), problems
 
 
+# Things the system or a NAS puts in folders (Synology's @eaDir thumbnails and #recycle,
+# Windows' Thumbs.db, macOS' .DS_Store, …): never an album, never a photo, never counted.
+FOLDER_JUNK = {"@eadir", "#recycle", "#snapshot", "thumbs.db", "desktop.ini"}
+
+
+def is_folder_junk(path):
+    return path.name.startswith(".") or path.name.lower() in FOLDER_JUNK
+
+
+def folder_has_images(path):
+    return any(f.is_file() and not is_folder_junk(f) and f.suffix.lower() in IMAGE_EXTENSIONS
+               for f in path.iterdir())
+
+
+def new_album_folders(db):
+    """Folders in originals/ with photos in them that no album uses yet (case ignored, as
+    Windows and NAS shares do), e.g. made over the network share."""
+    used = {r[0].lower() for r in db.execute("SELECT folder FROM albums WHERE folder IS NOT NULL")}
+    if not ORIGINALS_DIR.is_dir():
+        return []
+    return sorted((d.name for d in ORIGINALS_DIR.iterdir()
+                   if d.is_dir() and not is_folder_junk(d) and d.name.lower() not in used
+                   and folder_has_images(d)), key=str.lower)
+
+
+def remove_folder_if_empty(folder):
+    """Delete a folder that holds nothing but system files (see FOLDER_JUNK). Returns None
+    when it's gone (or wasn't there), else why it stays."""
+    if not folder.is_dir():
+        return None
+    left = [f for f in folder.iterdir() if not is_folder_junk(f)]
+    if left:  # e.g. files that couldn't be added: deleting would lose them
+        return f"its folder still holds {len(left)} other file{'' if len(left) == 1 else 's'}"
+    try:
+        for f in folder.iterdir():
+            shutil.rmtree(f) if f.is_dir() else f.unlink()
+        folder.rmdir()
+    except OSError as e:
+        return f"its folder couldn't be removed ({e.strerror or e})"
+    return None
+
+
+def folder_leftovers(folder):
+    """Files in a folder other than system files (see FOLDER_JUNK)."""
+    return [f for f in folder.iterdir() if not is_folder_junk(f)] if folder.is_dir() else []
+
+
+def remove_empty_album(db, album, delete_folder):
+    """Delete an album without photos, and with `delete_folder` its folder. An album whose
+    folder still holds other files (e.g. ones that couldn't be added) is kept: those
+    would be lost, or the album made again at the next resync. Its playlists on Meural
+    (the views holding only this album) go too, at the next Meural sync. Returns None
+    when deleted, else why not."""
+    if album["folder"]:
+        folder = ORIGINALS_DIR / album["folder"]
+        left = folder_leftovers(folder)
+        if left:
+            return f"its folder still holds {len(left)} other file{'' if len(left) == 1 else 's'}"
+        if delete_folder:
+            why = remove_folder_if_empty(folder)
+            if why:
+                return why
+    own_views = db.execute(
+        "SELECT v.* FROM publish_views v JOIN publish_view_albums va ON va.view_id = v.id "
+        "WHERE va.album_id = ? AND (SELECT COUNT(*) FROM publish_view_albums o "
+        "WHERE o.view_id = v.id) = 1", (album["id"],)).fetchall()
+    drop = [v["gallery_id"] for v in own_views if v["gallery_id"]]
+    if drop:
+        queued = json.loads(db_setting(db, "meural_drop_galleries") or "[]")
+        db_set_setting(db, "meural_drop_galleries", json.dumps(queued + drop))
+    for v in own_views:
+        if CANVAS_SLIDESHOW.state.get("view_id") == v["id"]:
+            CANVAS_SLIDESHOW.stop()
+        db.execute("DELETE FROM publish_views WHERE id = ?", (v["id"],))
+    db.execute("DELETE FROM albums WHERE id = ?", (album["id"],))  # other views just lose it
+    db.commit()
+    return None
+
+
+def storage_has_photos():
+    """Whether the photo storage holds any photo at all. When it doesn't (e.g. a shared
+    folder that isn't mounted), a resync must not take that as "everything was deleted"."""
+    if not ORIGINALS_DIR.is_dir():
+        return False
+    for f in ORIGINALS_DIR.rglob("*"):
+        parts = f.relative_to(ORIGINALS_DIR).parts  # not in @eaDir, #recycle, .hidden, …
+        if f.is_file() and f.suffix.lower() in IMAGE_EXTENSIONS and not any(
+                p.startswith(".") or p.lower() in FOLDER_JUNK for p in parts):
+            return True
+    return False
+
+
+def find_moved_photos(db):
+    """Photos whose file was moved to another album's folder (e.g. over the network share):
+    the file is gone from the photo's own album folder, and a file with the same name
+    (case and extension ignored, as for uploads) that no photo there has yet turned up in
+    exactly one other album's folder. The photo moves along to that album and keeps its
+    title, caption, publish state and Meural link. Returns [(filename, from, to)]."""
+    albums = db.execute("SELECT id, title, folder FROM albums WHERE folder IS NOT NULL").fetchall()
+    new_files = {}  # stem (lower case) -> [(album, path)] of files no photo of that album has
+    for a in albums:
+        folder = ORIGINALS_DIR / a["folder"]
+        if not folder.is_dir():
+            continue
+        have = {Path(r[0]).stem.lower() for r in db.execute(
+            "SELECT p.filename FROM photos p JOIN photo_albums pa ON pa.photo_id = p.id "
+            "WHERE pa.album_id = ?", (a["id"],))}
+        for f in folder.iterdir():
+            if f.is_file() and not is_folder_junk(f) and f.suffix.lower() in IMAGE_EXTENSIONS \
+                    and f.stem.lower() not in have:
+                new_files.setdefault(f.stem.lower(), []).append((a, f))
+    titles = {a["id"]: a["title"] for a in albums}
+    moved = []
+    photos = db.execute("SELECT p.*, pa.album_id, a.folder FROM photos p "
+                        "JOIN photo_albums pa ON pa.photo_id = p.id "
+                        "JOIN albums a ON a.id = pa.album_id WHERE a.folder IS NOT NULL").fetchall()
+    for ph in photos:
+        found = new_files.get(Path(ph["filename"]).stem.lower(), [])
+        found = [(a, f) for a, f in found if a["id"] != ph["album_id"]]
+        if len(found) != 1 or (ORIGINALS_DIR / ph["folder"] / ph["filename"]).is_file():
+            continue  # still in its own folder, not found elsewhere, or in several places
+        (to, f), = found
+        filename = ph["filename"]
+        if f.name != filename:  # e.g. other case or extension
+            if clean_filename(f.name, FORMAT_OF_EXTENSION[f.suffix.lower()]) != os.path.splitext(f.name):
+                continue  # a name that needs fixing: the album's sync adds it as a new photo
+            filename = f.name
+        db.execute("UPDATE albums SET cover_photo_id = NULL WHERE id = ? AND cover_photo_id = ?",
+                   (ph["album_id"], ph["id"]))
+        db.execute("UPDATE photo_albums SET album_id = ? WHERE photo_id = ?", (to["id"], ph["id"]))
+        if filename != ph["filename"]:
+            db.execute("UPDATE photos SET filename = ? WHERE id = ?", (filename, ph["id"]))
+            if f.suffix.lower() != Path(ph["filename"]).suffix.lower():  # another file after all
+                try:
+                    width, height = make_thumbnail(f, THUMBS_DIR / thumb_name(filename))
+                    db.execute("UPDATE photos SET width = ?, height = ? WHERE id = ?",
+                               (width, height, ph["id"]))
+                except OSError as e:
+                    app.logger.warning("Could not make a thumbnail of %s: %s", f, e)
+                forget_meural_copy(db, ph["id"])
+        db.commit()
+        new_files[Path(ph["filename"]).stem.lower()].remove((to, f))
+        moved.append((filename, titles[ph["album_id"]], to["title"]))
+    return moved
+
+
+def sync_all_folders(db, publish, delete_folders=False):
+    """Resync with folders, for all albums at once: every folder in originals/ with photos
+    that no album uses yet becomes an album named after it, every album is synced with
+    its folder (photos whose file is gone are removed, also when the whole folder is
+    empty or gone), albums left without photos are deleted with their folder (never
+    <unsorted>; with `delete_folders` also their folders, and empty folders without an
+    album). When the storage holds
+    no photos at all (e.g. a shared folder that isn't mounted), nothing is changed.
+    Returns a summary dict."""
+    summary = {"albums": 0, "added": 0, "removed": 0, "new": [], "deleted": [], "kept": [],
+               "skipped": [], "errors": [], "problems": [], "meural": [], "playlists": [],
+               "folders": [], "moved": [], "aborted": False}
+    if not storage_has_photos():
+        summary["aborted"] = True
+        summary["errors"].append(
+            f"There are no photos at all in {ORIGINALS_DIR}. Is the photo folder (or shared folder) "
+            "there? Nothing was changed.")
+        return summary
+    for name in new_album_folders(db):
+        if is_unsorted_title(name):
+            summary["skipped"].append(f"“{name}”: that name is reserved for the {UNSORTED_TITLE} album.")
+            continue
+        db.execute("INSERT INTO albums (title, description, created_at, folder) VALUES (?, '', ?, ?)",
+                   (name, now(), name))
+        db.commit()
+        summary["new"].append(name)
+    summary["moved"] = find_moved_photos(db)
+    for _, src, dest in summary["moved"]:  # their playlists follow at the next Meural sync
+        for title in (src, dest):
+            row = db.execute("SELECT id FROM albums WHERE title = ?", (title,)).fetchone()
+            if row and cloud_mode() and album_synced(db, row[0]) and title not in summary["meural"]:
+                summary["meural"].append(title)
+    albums = db.execute("SELECT * FROM albums ORDER BY folder != ?, title COLLATE NOCASE",
+                        (ROOT_FOLDER,)).fetchall()
+    for album in albums:
+        try:
+            added, removed, problems = sync_album_folder(db, album, publish, trust_folder=True)
+        except OSError as e:
+            summary["errors"].append(f"“{album['title']}” not synced: {e.strerror or e}")
+            continue
+        summary["albums"] += 1
+        summary["added"] += added
+        summary["removed"] += removed
+        summary["problems"] += [f"“{album['title']}”: {p}" for p in problems]
+        empty = album["folder"] != ROOT_FOLDER and not db.execute(
+            "SELECT 1 FROM photo_albums WHERE album_id = ?", (album["id"],)).fetchone()
+        if empty:
+            synced = album_synced(db, album["id"])
+            why = remove_empty_album(db, album, delete_folders)
+            if why is None:
+                summary["deleted"].append(album["title"])
+                if synced:
+                    summary["playlists"].append(album["title"])
+            else:
+                summary["kept"].append(f"“{album['title']}” is empty but wasn't deleted: {why}.")
+        elif (added or removed) and cloud_mode() and album_synced(db, album["id"])                 and album["title"] not in summary["meural"]:
+            summary["meural"].append(album["title"])
+    used = {r[0].lower() for r in db.execute("SELECT folder FROM albums WHERE folder IS NOT NULL")}
+    for d in sorted(ORIGINALS_DIR.iterdir(), key=lambda p: p.name.lower()) if delete_folders else []:
+        if d.is_dir() and not is_folder_junk(d) and d.name.lower() not in used \
+                and not any(not is_folder_junk(f) for f in d.iterdir()):
+            if remove_folder_if_empty(d) is None:
+                summary["folders"].append(d.name)
+    return summary
+
+
 def organize_album_folders():
     """Give every album a folder and move each photo still straight in originals/ into
     its album's folder (not those of <unsorted>, whose place that is). Runs at start; a
@@ -927,6 +1129,7 @@ def thumb_name(filename):
 WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
                     *(f"lpt{i}" for i in range(1, 10))}
 IMAGE_EXTENSIONS = {e for exts in FORMAT_EXTENSIONS.values() for e in exts}
+FORMAT_OF_EXTENSION = {e: fmt for fmt, exts in FORMAT_EXTENSIONS.items() for e in exts}
 
 
 def clean_filename(original, fmt):
@@ -1106,7 +1309,7 @@ def update_photo(photo_id):
         if not local_mode():
             flash(CLOUD_MODE_MSG, "error")
         elif not frames:
-            flash("Add your Canvas's address first, under Settings → Meural (Meural Local IP).", "error")
+            flash("Add your Canvas's address first, under Settings → Meural Integration (Meural Local IP).", "error")
         else:
             try:
                 jpeg = meural.prepare_jpeg(photo_file(photo, db), meural.LOCAL_MAX_EDGE)
@@ -1404,6 +1607,39 @@ def settings_storage():
                          "their original name." if taken else ""),
                       "ok" if not (skipped or taken) else "error")
             return redirect(url_for("settings_storage"))
+        if action == "folders_sync":
+            if STORAGE_MOVE["running"]:
+                flash("Photos are being moved. Try again when that's done.", "error")
+                return redirect(url_for("settings_storage"))
+            r = sync_all_folders(get_db(), request.form.get("publish") == "1",
+                                 delete_folders=request.form.get("delete_folders") == "1")
+            if r["aborted"]:
+                flash(r["errors"][0], "error")
+                return redirect(url_for("settings_storage"))
+            n = len(r["new"])
+            flash(f"Synced {r['albums']} album{'' if r['albums'] == 1 else 's'} with their folders: "
+                  f"{r['added']} photo{'' if r['added'] == 1 else 's'} added, {r['removed']} removed."
+                  + (f" {len(r['moved'])} photo{'' if len(r['moved']) == 1 else 's'} moved to another "
+                     "album: " + ", ".join(f"“{f}” to “{d}”" for f, _, d in r["moved"][:10])
+                     + (f" and {len(r['moved']) - 10} more" if len(r["moved"]) > 10 else "") + "."
+                     if r["moved"] else "")
+                  + (f" {n} new album{'' if n == 1 else 's'} for new folders: "
+                     + ", ".join(f"“{t}”" for t in r["new"]) + "." if n else "")
+                  + (f" {len(r['deleted'])} empty album{'' if len(r['deleted']) == 1 else 's'} deleted: "
+                     + ", ".join(f"“{t}”" for t in r["deleted"]) + "." if r["deleted"] else "")
+                  + (" The Meural playlist of " + ", ".join(f"“{t}”" for t in r["playlists"])
+                     + " is deleted at the next Meural sync." if r["playlists"] else "")
+                  + (f" {len(r['folders'])} empty folder{'' if len(r['folders']) == 1 else 's'} "
+                     "deleted: " + ", ".join(f"“{t}”" for t in r["folders"]) + "." if r["folders"] else "")
+                  + (" Click Resync with Meural on " + ", ".join(f"“{t}”" for t in r["meural"])
+                     + " to update " + ("its playlist" if len(r["meural"]) == 1 else "their playlists")
+                     + " too." if r["meural"] else ""),
+                  "ok" if not (r["errors"] or r["problems"] or r["skipped"] or r["kept"]) else "error")
+            for msg in r["errors"] + r["skipped"] + r["kept"] + r["problems"][:20]:
+                flash(msg, "error")
+            if len(r["problems"]) > 20:
+                flash(f"…and {len(r['problems']) - 20} more files that couldn't be added.", "error")
+            return redirect(url_for("settings_storage"))
         if action != "move":
             abort(400)
         if not STORAGE_MOVE["running"] and photos_left_behind():
@@ -1424,7 +1660,7 @@ def settings_storage():
         originals=folder_usage(ORIGINALS_DIR), thumbs=folder_usage(THUMBS_DIR),
         free=free, photo_count=photo_count, missing=missing,
         left_behind=len(photos_left_behind()), move=STORAGE_MOVE,
-        generated=len(photos_with_generated_names(db)))
+        generated=len(photos_with_generated_names(db)), new_folders=new_album_folders(db))
 
 
 @app.template_filter("filesize")
@@ -1745,7 +1981,7 @@ def meural_send_album(album_id):
     back = redirect(url_for("admin", album=album_id))
     client = meural_client(db)
     if client is None:
-        flash("Connect your Meural account in Settings → Meural first.", "error")
+        flash("Connect your Meural account in Settings → Meural Integration first.", "error")
         return back
     view_id = album_view_id(db, album_id)
     view = db.execute("SELECT * FROM publish_views WHERE id = ?", (view_id,)).fetchone()         if view_id else None
@@ -1823,7 +2059,7 @@ def meural_view(view_id):
         if action == "sync" and not cloud_mode():
             flash("View saved. " + LOCAL_MODE_MSG, "error")
         elif action == "sync" and meural_client(db) is None:
-            flash("View saved. Connect your Meural account in Settings → Meural to send it "
+            flash("View saved. Connect your Meural account in Settings → Meural Integration to send it "
                   "to Meural.", "error")
         elif action == "sync":
             db.execute("UPDATE publish_views SET on_meural = 1 WHERE id = ?", (view_id,))
@@ -1851,7 +2087,7 @@ def meural_sync_all():
     if not cloud_mode():
         flash(LOCAL_MODE_MSG, "error")
     elif meural_client() is None:
-        flash("Connect your Meural account in Settings → Meural first.", "error")
+        flash("Connect your Meural account in Settings → Meural Integration first.", "error")
     elif not ids and not get_setting("meural_drop_galleries"):
         flash("There are no views to publish yet.", "error")
     elif not run_meural_sync(ids, "all views"):

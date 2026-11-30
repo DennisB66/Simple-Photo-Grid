@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% block title %}Storage · Settings · {{ site_title }}{% endblock %}
+{% block title %}Storage &amp; Sync · Settings · {{ site_title }}{% endblock %}
 {% block head %}{% if move.running %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
 {% block content %}
   {% include "_settings_tabs.html" %}
   <section class="card settings">
-    <h1>Storage</h1>
+    <h1>Storage &amp; Sync</h1>
     <table class="storage">
       <tr><th>Photos</th>
         <td><code>{{ photos_dir }}</code>
@@ -40,9 +40,33 @@
         <code>{{ photos_dir }}/originals</code>{% if left_behind %}; move them over with the button above{% endif %}.</p>
     {% endif %}
 
+    <h2 id="folders">Album folders</h2>
+    <p class="muted">Each album's photos are in a folder of their own, <code>originals/&lt;album name&gt;</code>, in
+      <code>{{ photos_dir }}</code>. <em>Resync with folders</em> brings every album up to date with its folder at once,
+      photos put in a folder (e.g. over the network share) are added, and photos whose file is gone are removed, also
+      when an album's whole folder is empty or deleted. A new folder with photos that no album uses yet becomes a new
+      album with the folder's name. Albums left without photos are deleted (never <code>&lt;unsorted&gt;</code>; the Meural
+      playlist of a synced one is deleted at the next Meural sync). With <em>Delete empty folders</em>, their folders go too,
+      and so do empty folders without an album. When there are no photos in the storage at all (e.g. a shared folder that isn't
+      mounted), nothing is changed.</p>
+    {% if new_folders %}
+      <p>New folder{{ '' if new_folders|length == 1 else 's' }}, not an album yet:
+        {% for f in new_folders[:10] %}<code>{{ f }}</code>{{ ', ' if not loop.last }}{% endfor %}{% if new_folders|length > 10 %} and {{ new_folders|length - 10 }} more{% endif %}.</p>
+    {% endif %}
+    {% if not move.running %}
+      <form method="post" action="{{ url_for('settings_storage') }}"
+            onsubmit="return confirm({{ ('Sync all albums with their folders? New photos in the folders are added, and photos whose file is no longer there are removed from their album for good. Albums left without photos are deleted.' ~ (' New folders become new albums.' if new_folders else ''))|tojson|forceescape }})">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <label class="check"><input type="checkbox" name="publish" value="1"> Publish photos that are added</label>
+        <label class="check"><input type="checkbox" name="delete_folders" value="1"> Delete empty folders
+          <small class="muted">(of deleted albums, and folders without an album)</small></label>
+        <div class="actions"><button name="action" value="folders_sync">Resync with folders</button></div>
+      </form>
+    {% endif %}
+
     <h2>Filenames</h2>
-    <p class="muted">Photos are stored under the filename they were uploaded with, e.g. <code>IMG_1234.jpg</code>. If that name
-      is already in use, a number is added: <code>IMG_1234 (2).jpg</code>.</p>
+    <p class="muted">Photos are stored under the filename they were uploaded with, e.g. <code>IMG_1234.jpg</code>. Uploading a
+      file with the name of a stored photo replaces that photo (case and extension ignored).</p>
     {% if generated and not move.running %}
       <div class="update-box">
         <p><strong>{{ generated }} photo{{ '' if generated == 1 else 's' }}</strong> from before still

@@ -13,7 +13,7 @@
       <p class="muted">{% for f in frames %}<strong>{{ f.name }}</strong> at {{ f.address }}{{ ', ' if not loop.last }}{% endfor %}
         · <a href="{{ url_for('settings_meural') }}#local">Change in Settings</a></p>
     {% else %}
-      <p class="muted">First add your Canvas's network address in <a href="{{ url_for('settings_meural') }}#local">Settings → Meural</a>.</p>
+      <p class="muted">First add your Canvas's network address in <a href="{{ url_for('settings_meural') }}#local">Settings → Meural Integration</a>.</p>
     {% endif %}
 
     {% if frames %}
@@ -54,7 +54,7 @@
           <p class="muted">The slideshow keeps running while Simple Photo Grid runs, also after a restart. A Canvas that's
             asleep is skipped, not woken up. The Canvas's own playlists keep playing in between, and can show before the
             next photo arrives from here. To show only this slideshow, remove them with <em>Remove all photos from Canvas</em>
-            (in Cloud mode, <a href="{{ url_for('settings_meural') }}">Settings → Meural</a>), or pick a time shorter than the Canvas's own slide time.</p>
+            (in Cloud mode, <a href="{{ url_for('settings_meural') }}">Settings → Meural Integration</a>), or pick a time shorter than the Canvas's own slide time.</p>
         </form>
       {% else %}
         <p class="muted">Create a view first, under <a href="#new-view">New view</a> below.</p>

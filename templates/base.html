@@ -20,8 +20,8 @@
           <summary {% if request.endpoint in ('settings_appearance', 'settings_meural', 'settings_storage', 'settings_update_page') %}class="active"{% endif %}>Settings</summary>
           <div class="menu-items">
             <a href="{{ url_for('settings_appearance') }}" {% if request.endpoint == 'settings_appearance' %}class="active"{% endif %}>Appearance</a>
-            <a href="{{ url_for('settings_storage') }}" {% if request.endpoint == 'settings_storage' %}class="active"{% endif %}>Storage</a>
-            <a href="{{ url_for('settings_meural') }}" {% if request.endpoint == 'settings_meural' %}class="active"{% endif %}>Meural</a>
+            <a href="{{ url_for('settings_storage') }}" {% if request.endpoint == 'settings_storage' %}class="active"{% endif %}>Storage &amp; Sync</a>
+            <a href="{{ url_for('settings_meural') }}" {% if request.endpoint == 'settings_meural' %}class="active"{% endif %}>Meural Integration</a>
             <a href="{{ url_for('settings_update_page') }}" {% if request.endpoint == 'settings_update_page' %}class="active"{% endif %}>Software update</a>
           </div>
         </details>
