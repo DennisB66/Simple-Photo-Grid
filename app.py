@@ -1,5 +1,6 @@
 """Simple Photo Grid - a small self-hosted server to upload photos and publish them."""
 
+import filecmp
 import json
 import re
 import os
@@ -26,7 +27,7 @@ import requests
 import meural
 import updater
 
-APP_VERSION = "0.7.2"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.7.3"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -972,6 +973,112 @@ def storage_has_photos():
     return False
 
 
+def place_loose_photos(db):
+    """Photos put straight in originals/ (e.g. over the network share) that are already in
+    an album's folder under the same name (case and extension ignored, as for uploads):
+    the file moves into that folder and replaces the one there, like an upload with the
+    same name. The photo of that name keeps its title, caption and publish state, and
+    goes to that album if it was elsewhere (e.g. <unsorted>); when its file changed, it
+    gets a new thumbnail and its Meural copy is replaced at the next sync. A file that
+    isn't a valid image replaces nothing, and neither does a name found in several album
+    folders, unless one of them is the album of the photo with that name. Returns
+    ([(filename, album title)], [ids of albums whose photos changed], [problems])."""
+    if not ORIGINALS_DIR.is_dir():
+        return [], [], []
+    albums = db.execute("SELECT id, title, folder FROM albums WHERE folder IS NOT NULL AND folder != ?",
+                        (ROOT_FOLDER,)).fetchall()
+
+    def images(folder):
+        return sorted((f for f in folder.iterdir() if f.is_file() and not is_folder_junk(f)
+                       and f.suffix.lower() in IMAGE_EXTENSIONS), key=lambda f: f.name.lower())
+
+    def key(f):
+        return clean_filename(f.name, FORMAT_OF_EXTENSION[f.suffix.lower()])[0].lower()
+
+    held = {}  # name (lower case, no extension) -> {album id: [its files with that name]}
+    for a in albums:
+        if (ORIGINALS_DIR / a["folder"]).is_dir():
+            for f in images(ORIGINALS_DIR / a["folder"]):
+                held.setdefault(key(f), {}).setdefault(a["id"], []).append(f)
+    by_id = {a["id"]: a for a in albums}
+    placed, touched, problems = [], [], []
+    for f in images(ORIGINALS_DIR):
+        if not held.get(key(f)):
+            continue
+        try:
+            with Image.open(f) as img:
+                img.verify()
+            with Image.open(f) as img:
+                fmt = img.format
+        except (UnidentifiedImageError, OSError, SyntaxError):
+            continue  # replaces nothing; the <unsorted> sync reports it
+        if fmt not in ALLOWED_FORMATS:
+            continue
+        stem, ext = clean_filename(f.name, fmt)
+        holders = held.get(stem.lower(), {})
+        photo = photo_named(db, stem)
+        row = photo and db.execute("SELECT a.id, a.folder FROM photo_albums pa JOIN albums a "
+                                   "ON a.id = pa.album_id WHERE pa.photo_id = ?",
+                                   (photo["id"],)).fetchone()
+        if row and row["id"] in holders:
+            target = by_id[row["id"]]
+        elif len(holders) == 1:
+            target = by_id[next(iter(holders))]
+        else:
+            continue  # in several album folders: which one would it be?
+        filename = stem + ext
+        if photo is not None and photo["filename"].lower() == filename.lower():
+            filename = photo["filename"]  # the same file: keep its spelling
+        else:
+            filename = next((p.name for p in holders.get(target["id"], [])
+                             if p.name.lower() == filename.lower()), filename)
+        folder = ORIGINALS_DIR / target["folder"]
+        changed = False
+        if photo is not None:
+            current = ORIGINALS_DIR / ((row["folder"] if row else None) or "") / photo["filename"]
+            changed = current != f and not (current.is_file() and filecmp.cmp(current, f, shallow=False))
+        dest = folder / filename
+        try:
+            os.replace(f, dest)
+        except OSError as e:
+            problems.append(f"{f.name}: couldn't move it into the folder of “{target['title']}” "
+                            f"to replace the photo there ({e.strerror or e}).")
+            continue
+        for p in holders.get(target["id"], []):  # the one replaced, under another extension or case
+            try:
+                if p.exists() and not os.path.samefile(p, dest):  # (same file where case is ignored)
+                    p.unlink()
+            except OSError as e:
+                app.logger.warning("Could not delete %s: %s", p, e)
+        held[stem.lower()][target["id"]] = [dest]
+        placed.append((filename, target["title"]))
+        if photo is None:
+            continue  # a new photo: the album's sync adds it
+        if row and row["id"] != target["id"]:
+            db.execute("UPDATE albums SET cover_photo_id = NULL WHERE id = ? AND cover_photo_id = ?",
+                       (row["id"], photo["id"]))
+            db.execute("UPDATE photo_albums SET album_id = ? WHERE photo_id = ?",
+                       (target["id"], photo["id"]))
+            touched += [row["id"], target["id"]]
+        if changed or filename != photo["filename"]:
+            width, height = photo["width"], photo["height"]
+            if thumb_name(photo["filename"]) != thumb_name(filename):
+                (THUMBS_DIR / thumb_name(photo["filename"])).unlink(missing_ok=True)
+            try:
+                with Image.open(dest) as img:
+                    width, height = make_thumbnail(img, THUMBS_DIR / thumb_name(filename))
+            except OSError as e:
+                app.logger.warning("Could not make a thumbnail of %s: %s", filename, e)
+            db.execute("UPDATE photos SET filename = ?, original_name = ?, width = ?, height = ? "
+                       "WHERE id = ?", (filename, f.name if changed else photo["original_name"],
+                                        width, height, photo["id"]))
+        if changed:
+            forget_meural_copy(db, photo["id"])
+            touched.append(target["id"])
+        db.commit()
+    return placed, touched, problems
+
+
 def find_moved_photos(db):
     """Photos whose file was moved to another album's folder (e.g. over the network share):
     the file is gone from the photo's own album folder, and a file with the same name
@@ -1028,7 +1135,8 @@ def find_moved_photos(db):
 
 def sync_all_folders(db, publish, delete_folders=False):
     """Resync with folders, for all albums at once: every folder in originals/ with photos
-    that no album uses yet becomes an album named after it, every album is synced with
+    that no album uses yet becomes an album named after it, a photo straight in originals/
+    that's already in an album's folder replaces the one there, every album is synced with
     its folder (photos whose file is gone are removed, also when the whole folder is
     empty or gone), albums left without photos are deleted with their folder (never
     <unsorted>; with `delete_folders` also their folders, and empty folders without an
@@ -1037,7 +1145,7 @@ def sync_all_folders(db, publish, delete_folders=False):
     Returns a summary dict."""
     summary = {"albums": 0, "added": 0, "removed": 0, "new": [], "deleted": [], "kept": [],
                "skipped": [], "errors": [], "problems": [], "meural": [], "playlists": [],
-               "folders": [], "moved": [], "aborted": False}
+               "folders": [], "moved": [], "placed": [], "aborted": False}
     if not storage_has_photos():
         summary["aborted"] = True
         summary["errors"].append(
@@ -1052,6 +1160,12 @@ def sync_all_folders(db, publish, delete_folders=False):
                    (name, now(), name))
         db.commit()
         summary["new"].append(name)
+    summary["placed"], touched, problems = place_loose_photos(db)
+    summary["problems"] += [f"“{UNSORTED_TITLE}”: {p}" for p in problems]
+    for album_id in dict.fromkeys(touched):  # their playlists follow at the next Meural sync
+        row = db.execute("SELECT title FROM albums WHERE id = ?", (album_id,)).fetchone()
+        if row and cloud_mode() and album_synced(db, album_id) and row[0] not in summary["meural"]:
+            summary["meural"].append(row[0])
     summary["moved"] = find_moved_photos(db)
     for _, src, dest in summary["moved"]:  # their playlists follow at the next Meural sync
         for title in (src, dest):
@@ -1081,7 +1195,8 @@ def sync_all_folders(db, publish, delete_folders=False):
                     summary["playlists"].append(album["title"])
             else:
                 summary["kept"].append(f"“{album['title']}” is empty but wasn't deleted: {why}.")
-        elif (added or removed) and cloud_mode() and album_synced(db, album["id"])                 and album["title"] not in summary["meural"]:
+        elif (added or removed) and cloud_mode() and album_synced(db, album["id"]) \
+                and album["title"] not in summary["meural"]:
             summary["meural"].append(album["title"])
     used = {r[0].lower() for r in db.execute("SELECT folder FROM albums WHERE folder IS NOT NULL")}
     for d in sorted(ORIGINALS_DIR.iterdir(), key=lambda p: p.name.lower()) if delete_folders else []:
@@ -1623,6 +1738,11 @@ def settings_storage():
                      "album: " + ", ".join(f"“{f}” to “{d}”" for f, _, d in r["moved"][:10])
                      + (f" and {len(r['moved']) - 10} more" if len(r["moved"]) > 10 else "") + "."
                      if r["moved"] else "")
+                  + (f" {len(r['placed'])} photo{'' if len(r['placed']) == 1 else 's'} straight in originals "
+                     f"moved into {'its' if len(r['placed']) == 1 else 'their'} album's folder, replacing "
+                     "the one there: " + ", ".join(f"“{f}” to “{d}”" for f, d in r["placed"][:10])
+                     + (f" and {len(r['placed']) - 10} more" if len(r["placed"]) > 10 else "") + "."
+                     if r["placed"] else "")
                   + (f" {n} new album{'' if n == 1 else 's'} for new folders: "
                      + ", ".join(f"“{t}”" for t in r["new"]) + "." if n else "")
                   + (f" {len(r['deleted'])} empty album{'' if len(r['deleted']) == 1 else 's'} deleted: "

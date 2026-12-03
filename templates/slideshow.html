@@ -55,6 +55,10 @@
             asleep is skipped, not woken up. The Canvas's own playlists keep playing in between, and can show before the
             next photo arrives from here. To show only this slideshow, remove them with <em>Remove all photos from Canvas</em>
             (in Cloud mode, <a href="{{ url_for('settings_meural') }}">Settings → Meural Integration</a>), or pick a time shorter than the Canvas's own slide time.</p>
+          <p class="muted"><strong>Run the slideshow from one copy of Simple Photo Grid only.</strong> If another copy (say on
+            a NAS, or a copy of this one's <code>data</code> folder) also runs a slideshow on this Canvas, both send photos and
+            each photo stays up shorter than the time set here. The Canvas can't tell them apart, so stop the slideshow on the
+            copy you don't use; it then also stays off after a restart.</p>
         </form>
       {% else %}
         <p class="muted">Create a view first, under <a href="#new-view">New view</a> below.</p>
