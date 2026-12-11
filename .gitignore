@@ -1,3 +1,5 @@
 .venv/
 data/
 __pycache__/
+# draw.io temporary files while a diagram is open
+*.dtmp
