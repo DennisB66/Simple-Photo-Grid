@@ -703,7 +703,8 @@ def restore_devices(client, removed, log):
 class SyncRunner:
     """Runs one sync job at a time in a background thread."""
 
-    def __init__(self):
+    def __init__(self, name="meural-sync"):
+        self.name = name
         self._lock = threading.Lock()
         self.state = {"running": False, "log": [], "error": None, "finished_at": None, "job": None}
 
@@ -727,7 +728,7 @@ class SyncRunner:
                 self.state["running"] = False
                 self.state["finished_at"] = _now()
 
-        threading.Thread(target=run, daemon=True, name="meural-sync").start()
+        threading.Thread(target=run, daemon=True, name=self.name).start()
         return True
 
 

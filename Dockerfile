@@ -7,7 +7,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py meural.py updater.py ./
+COPY app.py google_photos.py meural.py migrate.py updater.py ./
 COPY templates templates
 COPY static static
 

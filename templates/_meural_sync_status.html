@@ -1,14 +1,17 @@
-{# Progress of a Meural job (sync, clear, undo), updated live while it runs. #}
-<section class="card" id="sync-status" data-running="{{ '1' if sync.running else '' }}"
-         {% if not sync.job %}hidden{% endif %}>
+{# Progress of a background job (Meural sync, clear, undo; Google Photos sync), updated
+   live while it runs. Defaults to the Meural job; for another, include it inside
+   {% with sync=..., status_url=..., status_id=... %}. #}
+{% set status_url = status_url|default(url_for('meural_status')) %}
+<section class="card sync-status" id="{{ status_id|default('sync-status') }}" data-running="{{ '1' if sync.running else '' }}"
+         data-url="{{ status_url }}" {% if not sync.job %}hidden{% endif %}>
   <h2 class="status-title">{% if sync.running %}Syncing {{ sync.job }}…{% elif sync.error %}Sync stopped{% else %}Last sync finished{% endif %}</h2>
   <ol class="sync-log">{% for line in sync.log[-12:] %}<li>{{ line }}</li>{% endfor %}</ol>
 </section>
 <script>
 (function () {
-  const box = document.getElementById('sync-status');
+  const box = document.currentScript.previousElementSibling;
   if (!box || !box.dataset.running) return;
-  const url = {{ url_for('meural_status')|tojson }};
+  const url = box.dataset.url;
   const title = box.querySelector('.status-title'), log = box.querySelector('.sync-log');
   async function poll() {
     try {

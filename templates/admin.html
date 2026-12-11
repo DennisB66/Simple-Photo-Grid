@@ -41,6 +41,18 @@
                       title="Upload this album to your Meural Canvas as a playlist">Sync with Meural</button>
             {% endif %}
           {% endif %}
+          {% if google_connected %}
+            {% if google_link and google_link.active and google_link.last_sync %}
+              <button form="album-google" name="action" value="sync" class="{{ 'synced' if google_link.last_ok else 'secondary' }}" {{ 'disabled' if google_sync.running }}
+                      title="{{ 'Synced' if google_link.last_ok else 'The last sync failed' }}. Update the album in Google Photos">Resync with Google Photos</button>
+              <button form="album-google" name="action" value="unsync" class="secondary" {{ 'disabled' if google_sync.running }}
+                      onclick="return confirm('Stop syncing this album to Google Photos? Its album in Google Photos stays as it is (Google doesn\'t let apps delete it); delete it there if you don\'t want it any more.')"
+                      title="Stop updating the album in Google Photos">Stop syncing to Google</button>
+            {% else %}
+              <button form="album-google" name="action" value="sync" {{ 'disabled' if google_sync.running or not album.published_count }}
+                      title="{{ 'Publish this album\'s published photos to an album in Google Photos' if album.published_count else 'Publish a photo first: only published photos go to Google Photos' }}">Sync with Google Photos</button>
+            {% endif %}
+          {% endif %}
           {% if album.folder == "" %}
             <button class="danger" disabled title="This album holds the photos straight in the originals folder, so it can't be deleted">Delete album</button>
           {% elif album_synced %}
@@ -66,6 +78,19 @@
             {%- if meural_view.last_result %} · {{ meural_view.last_result }}{% endif %}.</p>
         {% endif %}
         {% if sync.running %}{% include "_meural_sync_status.html" %}{% endif %}
+      {% endif %}
+      {% if google_connected %}
+        <form id="album-google" method="post" action="{{ url_for('google_send_album', album_id=album.id) }}" hidden>
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        </form>
+        {% if google_link and google_link.active and google_link.last_sync %}
+          <p class="muted small-note">In Google Photos (published photos only):
+            {{ 'synced' if google_link.last_ok else 'sync failed' }} {{ google_link.last_sync[:16].replace('T', ' ') }} UTC
+            {%- if google_link.last_result %} · {{ google_link.last_result }}{% endif %}.</p>
+        {% endif %}
+        {% if google_sync.running or (google_sync.error and google_link and google_link.active) %}
+          {% with sync=google_sync, status_url=url_for('google_status'), status_id='google-sync-status' %}{% include "_meural_sync_status.html" %}{% endwith %}
+        {% endif %}
       {% endif %}
     {% endif %}
   </section>

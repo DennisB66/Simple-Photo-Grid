@@ -171,7 +171,7 @@ label.pick input { width: auto; margin: 0; }
 .meural-album .album-picks label.check { margin: 0; }
 label.check.small { font-size: .85rem; margin: .5rem 0; }
 .sync-log { margin: 0; padding-left: 1.2rem; font-size: .85rem; color: var(--muted); }
-#sync-status h2 { font-size: 1.05rem; margin-top: 0; }
+.sync-status h2 { font-size: 1.05rem; margin-top: 0; }
 .canvas-actions { align-items: center; margin-top: .5rem; }
 .move-to { display: flex; gap: .4rem; align-items: center; }
 .move-to select { font: inherit; font-size: .85rem; padding: .25rem .4rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); min-width: 0; flex: 1; }
@@ -209,6 +209,13 @@ table.storage td { padding: .3rem 0; word-break: break-all; }
 .enter-saves { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
 .card .settings-save { margin: 1.5rem 0 0; padding-top: 1rem; border-top: 1px solid var(--line); max-width: none; }
 .settings h2#account, .settings h2#local { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+/* google photos */
+#google details { margin: .25rem 0 .5rem; }
+#google details summary { cursor: pointer; color: var(--accent); }
+#google ol.steps li { margin: .35rem 0; }
+#google h2#project { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.google-albums { margin: .5rem 0 0; padding-left: 1.2rem; }
+.google-albums li { margin: .3rem 0; }
 /* on/off toggle button: the knob sits right and the track is green when on (aria-pressed) */
 button.toggle { display: inline-flex; align-items: center; gap: .55rem; background: transparent; color: var(--fg);
                 border-color: var(--line); }

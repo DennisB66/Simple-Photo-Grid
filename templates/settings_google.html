@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}Google Photos · Settings · {{ site_title }}{% endblock %}
+{% block content %}
+  {% include "_settings_tabs.html" %}
+  <section class="card settings" id="google">
+    <h1>Google Photos</h1>
+    <p class="muted">Publish albums to Google Photos: <em>Sync with Google Photos</em> on an album's Manage page makes an
+      album of the same name in Google Photos, with the album's published photos. Each sync uploads new photos, updates
+      titles and captions, and takes out photos you deleted, moved, unpublished or replaced here.</p>
+    <p class="muted">Google only lets apps manage what they added themselves. So a photo taken out of its Google album stays
+      in your Google Photos library, an album that stops syncing stays in Google Photos, and you share an album from the
+      Google Photos app.</p>
+
+    <h2 id="project">1. Your Google Cloud project</h2>
+    <details {{ 'open' if not client_id }}>
+      <summary>How to make one (once, about 5 minutes)</summary>
+      <ol class="steps">
+        <li>Open <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Google Cloud
+          console</a>, sign in with your Google account and create a project, e.g. “Simple Photo Grid”.</li>
+        <li>Under <em>APIs &amp; Services → Library</em>, find <strong>Photos Library API</strong> and click
+          <em>Enable</em>.</li>
+        <li>Under <em>Google Auth Platform</em> (or <em>OAuth consent screen</em>), click <em>Get started</em>: any app
+          name, your e-mail, audience <strong>External</strong>.</li>
+        <li>Under <em>Branding</em>, fill in the app name and your e-mail (no logo: that needs a review by Google). For
+          publishing, Google also wants a home page and privacy policy link and their domain under <em>Authorized
+          domains</em>, e.g. pages on your own GitHub Pages site.</li>
+        <li>Under <em>Audience</em>, click <strong>Publish app</strong> (it stays grey until <em>Branding</em> is
+          complete). Otherwise Google ends the access after 7 days. Google doesn't need to check an app that only you
+          use; you'll just see a warning when connecting. Not publishing? Add your Google account under <em>Test
+          users</em> and connect again every week.</li>
+        <li>Under <em>Clients</em>, click <em>Create client</em>, type <strong>Desktop app</strong>. Copy its
+          <em>Client ID</em> and <em>Client secret</em> into the fields below.</li>
+      </ol>
+    </details>
+    <p class="muted small-note">Google says <em>redirect_uri_mismatch</em> or “invalid request” when connecting? Then the
+      client isn't a <strong>Desktop app</strong>. Make a new client of that type, or, for a <em>Web application</em>
+      client, add <code>{{ redirect_uri }}</code> under its <em>Authorized redirect URIs</em>.
+      Google says <em>access_denied</em>, “only accessible to approved testers”? Then the app is still in testing:
+      click <strong>Publish app</strong> under <em>Audience</em> (step 4).</p>
+    <form method="post" action="{{ url_for('settings_google') }}" class="google-client">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label>Client ID <input name="client_id" value="{{ client_id }}" placeholder="1234-abc.apps.googleusercontent.com"
+             autocomplete="off" spellcheck="false" required></label>
+      <label>Client secret <input type="password" name="client_secret" autocomplete="off"
+             placeholder="{{ '(saved; enter a new one to change it)' if has_secret else 'GOCSPX-…' }}" {{ '' if has_secret else 'required' }}></label>
+      <div class="actions"><button name="action" value="save" class="secondary">Save</button></div>
+    </form>
+
+    <h2 id="account">2. Connect</h2>
+    {% if connected %}
+      <form method="post" action="{{ url_for('settings_google') }}" class="actions canvas-actions">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <button name="action" value="disconnect" class="toggle" aria-pressed="true" title="Connected to {{ account }}"
+                {{ 'disabled' if sync.running }}
+                onclick="return confirm('Disconnect from Google Photos? The albums and photos already there stay.')"><span class="knob"></span>Disconnect</button>
+        <button name="action" value="sync_all" {{ 'disabled' if sync.running or not albums }}>Sync all albums</button>
+      </form>
+      <p class="muted">Connected as <strong>{{ account }}</strong>.</p>
+      {% if albums %}
+        <ul class="google-albums">
+          {% for a in albums %}
+            <li><a href="{{ url_for('admin', album=a.album_id) }}">{{ a.title }}</a>
+              <small class="muted">· {% if a.last_sync %}{{ 'synced' if a.last_ok else 'sync failed' }}
+                {{ a.last_sync[:16].replace('T', ' ') }} UTC{% if a.last_result %} · {{ a.last_result }}{% endif %}{% else %}not synced yet{% endif %}</small></li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="muted">No album syncs to Google Photos yet. Click <em>Sync with Google Photos</em> on an album's Manage page.</p>
+      {% endif %}
+    {% elif pending %}
+      <form method="post" action="{{ url_for('settings_google') }}" class="google-paste">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <p>After you allowed access, Google sent your browser to an address starting with
+          <code>{{ pending.redirect.split('/admin')[0] }}</code>, which probably showed “This site can't be reached”.
+          That's expected: copy that whole address from the address bar and paste it here.</p>
+        <label>Address <input name="address" placeholder="{{ pending.redirect }}?state=…&amp;code=…" autocomplete="off"
+               spellcheck="false" required autofocus></label>
+        <div class="actions">
+          <button name="action" value="paste">Finish connecting</button>
+          <button name="action" value="cancel" class="secondary" formnovalidate>Cancel</button>
+        </div>
+      </form>
+    {% elif client_id and has_secret %}
+      <form method="post" action="{{ url_for('settings_google') }}">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <p class="muted">Google asks you to sign in and allow access to Google Photos{{ '' if loopback else ', then sends your browser to an address on 127.0.0.1 that you paste back here' }}.
+          If Google warns that it hasn't verified the app, that's your own project: click <em>Advanced</em>, then
+          <em>Go to …</em>.</p>
+        <button name="action" value="connect" class="toggle" aria-pressed="false" title="Not connected"><span class="knob"></span>Connect to Google Photos</button>
+      </form>
+    {% else %}
+      <p class="muted">Save the Client ID and secret first.</p>
+    {% endif %}
+  </section>
+  {% if connected %}
+    {% with status_url=url_for('google_status'), status_id='google-sync-status' %}{% include "_meural_sync_status.html" %}{% endwith %}
+  {% endif %}
+{% endblock %}

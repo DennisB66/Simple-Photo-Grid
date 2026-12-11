@@ -24,10 +24,12 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import requests
 
+import google_photos
 import meural
+import migrate
 import updater
 
-APP_VERSION = "0.7.3"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.8"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -36,8 +38,6 @@ DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
 PHOTOS_DIR = Path(os.environ.get("PHOTO_GRID_PHOTOS") or DATA_DIR)
 ORIGINALS_DIR = PHOTOS_DIR / "originals"
 THUMBS_DIR = PHOTOS_DIR / "thumbs"
-OLD_ORIGINALS_DIR = DATA_DIR / "originals"  # where photos were before PHOTO_GRID_PHOTOS
-OLD_THUMBS_DIR = DATA_DIR / "thumbs"
 DB_PATH = DATA_DIR / "photos.db"
 SECRET_FILE = DATA_DIR / "secret.key"
 
@@ -100,13 +100,8 @@ def close_db(_exc):
 
 
 def init_db():
+    """Create the tables of this version, then convert those of an earlier one."""
     with sqlite3.connect(DB_PATH) as db:
-        # Leftovers of a much older views feature, which used these names.
-        cols = [r[1] for r in db.execute("PRAGMA table_info(meural_gallery_items)")]
-        if "view_id" in cols:
-            db.execute("DROP TABLE meural_gallery_items")
-        for table in ("meural_views", "view_albums", "views"):
-            db.execute(f"DROP TABLE IF EXISTS {table}")
         db.executescript("""
             CREATE TABLE IF NOT EXISTS photos (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -170,66 +165,30 @@ def init_db():
                 item_id TEXT NOT NULL,
                 PRIMARY KEY (view_id, item_id)
             );
+            -- Publishing to Google Photos: an album syncs to a Google Photos album of
+            -- its own (remote_id; kept when syncing stops, to be used again). Each photo
+            -- is uploaded once (google_items) and may then move between albums.
+            CREATE TABLE IF NOT EXISTS google_albums (
+                album_id    INTEGER PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE,
+                remote_id   TEXT,
+                active      INTEGER NOT NULL DEFAULT 1,
+                last_sync   TEXT,
+                last_result TEXT,
+                last_ok     INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS google_items (
+                photo_id    INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+                item_id     TEXT NOT NULL,
+                description TEXT,
+                uploaded_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS google_album_items (
+                album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+                item_id  TEXT NOT NULL,
+                PRIMARY KEY (album_id, item_id)
+            );
         """)
-        if "folder" not in [r[1] for r in db.execute("PRAGMA table_info(albums)")]:
-            db.execute("ALTER TABLE albums ADD COLUMN folder TEXT")
-        if "on_meural" not in [r[1] for r in db.execute("PRAGMA table_info(publish_views)")]:
-            db.execute("ALTER TABLE publish_views ADD COLUMN on_meural INTEGER NOT NULL DEFAULT 1")
-        migrate_album_sync(db)
-        migrate_meural_modes(db)
-        db.execute("DELETE FROM settings WHERE key = 'github_token'")  # tokens are no longer used
-
-
-def migrate_meural_modes(db):
-    """Up to v0.6.2 an integration switch plus a Cloud / Local choice; now two independent
-    switches (meural_cloud, meural_local), with the integration on when either is."""
-    have = dict(db.execute("SELECT key, value FROM settings WHERE key IN "
-                           "('meural_cloud', 'meural_local', 'meural_enabled', 'meural_auth')"))
-    if "meural_cloud" in have:
-        return
-    enabled = have.get("meural_enabled", "1" if "meural_auth" in have else "0") == "1"
-    local = have.get("meural_local") == "1"
-    for key, on in (("meural_cloud", enabled and not local), ("meural_local", enabled and local)):
-        db.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE "
-                   "SET value = excluded.value", (key, "1" if on else "0"))
-    db.execute("DELETE FROM settings WHERE key = 'meural_enabled'")
-
-
-def migrate_album_sync(db):
-    """Up to v0.5 each album synced on its own. Each synced album becomes a view holding
-    just that album, keeping its Meural playlist, frames and last result."""
-    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    if "meural_albums" not in tables:
-        return
-    db.row_factory = sqlite3.Row
-    mapping = {}
-    for r in db.execute("SELECT m.*, a.title, a.created_at FROM meural_albums m "
-                        "JOIN albums a ON a.id = m.album_id ORDER BY a.title").fetchall():
-        cur = db.execute(
-            "INSERT INTO publish_views (title, created_at, gallery_id, gallery_name, devices, "
-            "include_drafts, last_sync, last_result, last_ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (r["title"], r["created_at"], r["gallery_id"], r["gallery_name"], r["devices"],
-             r["include_drafts"], r["last_sync"], r["last_result"], r["last_ok"]))
-        mapping[r["album_id"]] = cur.lastrowid
-        db.execute("INSERT INTO publish_view_albums (view_id, album_id) VALUES (?, ?)",
-                   (cur.lastrowid, r["album_id"]))
-    if "meural_gallery_items" in tables:
-        for r in db.execute("SELECT album_id, item_id FROM meural_gallery_items").fetchall():
-            if r["album_id"] in mapping:
-                db.execute("INSERT OR IGNORE INTO meural_view_items (view_id, item_id) "
-                           "VALUES (?, ?)", (mapping[r["album_id"]], r["item_id"]))
-    row = db.execute("SELECT value FROM settings WHERE key = 'meural_cleared'").fetchone()
-    if row:  # Undo of "Remove all photos from Canvas" puts the frames back on the views
-        saved = json.loads(row["value"])
-        old = saved.pop("album_devices", {})
-        saved["view_devices"] = {str(mapping[int(a)]): d for a, d in old.items()
-                                 if int(a) in mapping}
-        db.execute("UPDATE settings SET value = ? WHERE key = 'meural_cleared'",
-                   (json.dumps(saved),))
-    db.execute("DROP TABLE IF EXISTS meural_gallery_items")
-    db.execute("DROP TABLE meural_albums")
-    db.commit()
-    db.row_factory = None
+        migrate.upgrade_database(db)
 
 
 # Album queries. An album is visible to the public once it holds at least one
@@ -553,7 +512,9 @@ def admin():
                            album_folder=ORIGINALS_DIR / album["folder"] if album["folder"] is not None else None,
                            photos_in_env=bool(os.environ.get("PHOTO_GRID_PHOTOS")),
                            meural_connected=connected, meural_view=meural_view,
-                           sync=MEURAL_SYNC.state)
+                           sync=MEURAL_SYNC.state,
+                           google_connected=google_client(db) is not None,
+                           google_link=google_link(db, album_id), google_sync=GOOGLE_SYNC.state)
 
 
 def album_view_id(db, album_id):
@@ -614,7 +575,9 @@ def update_album(album_id):
             flash("Album saved."
                   + (" Click Resync with Meural to rename its playlist too."
                      if title != album["title"] and cloud_mode() and album_synced(db, album_id)
-                     else ""), "ok")
+                     else "")
+                  + (" Click Resync with Google Photos to rename its Google Photos album too."
+                     if title != album["title"] and google_synced(db, album_id) else ""), "ok")
     elif action == "delete":
         if album["folder"] == ROOT_FOLDER:
             flash(f"“{album['title']}” holds the photos straight in the originals folder, so it can't "
@@ -626,6 +589,8 @@ def update_album(album_id):
         photos = db.execute("SELECT p.* FROM photos p JOIN photo_albums pa ON pa.photo_id = p.id "
                             "WHERE pa.album_id = ?", (album_id,)).fetchall()
         files = [(p, photo_file(p, db)) for p in photos]
+        link = google_link(db, album_id)
+        google_on = bool(link and link["remote_id"])
         db.executemany("DELETE FROM photos WHERE id = ?", [(p["id"],) for p in photos])
         # views holding it just lose it; their playlists drop its photos at the next sync
         db.execute("DELETE FROM albums WHERE id = ?", (album_id,))
@@ -639,7 +604,9 @@ def update_album(album_id):
                 pass
         n = len(photos)
         flash(f"Album “{album['title']}” deleted"
-              + (f", with its {n} photo{'' if n == 1 else 's'}." if n else "."), "ok")
+              + (f", with its {n} photo{'' if n == 1 else 's'}." if n else ".")
+              + (" Its album in Google Photos stays; delete it there if you don't want it any "
+                 "more." if google_on else ""), "ok")
         return redirect(url_for("admin"))
     else:
         abort(400)
@@ -681,38 +648,19 @@ def is_unsorted_title(title):
 
 def ensure_unsorted_album():
     """There's always an album for the photos straight in originals/: "<unsorted>", by
-    that name. An album already called that (or "Unsorted", its name in v0.7) becomes
-    it; its photos are moved back from its own folder, if it had one. Returns its id."""
+    that name (an album of an earlier version may become it, see migrate). Returns its id."""
     with closing(connect_db()) as db:
+        migrate.adopt_old_unsorted_album(db, ORIGINALS_DIR, ROOT_FOLDER, UNSORTED_TITLE)
         row = db.execute("SELECT id FROM albums WHERE folder = ?", (ROOT_FOLDER,)).fetchone()
         if row:
             db.execute("UPDATE albums SET title = ? WHERE id = ? AND title != ?",
                        (UNSORTED_TITLE, row[0], UNSORTED_TITLE))
             db.commit()
             return row[0]
-        row = db.execute("SELECT id, folder FROM albums WHERE lower(title) IN (?, 'unsorted') "
-                         "ORDER BY lower(title) = ? DESC, id LIMIT 1",
-                         (UNSORTED_TITLE, UNSORTED_TITLE)).fetchone()
-        if row is None:
-            album_id = db.execute(
-                "INSERT INTO albums (title, description, created_at, folder) VALUES (?, ?, ?, ?)",
-                (UNSORTED_TITLE, "Photos straight in the originals folder, not in an album folder.",
-                 now(), ROOT_FOLDER)).lastrowid
-        else:
-            album_id, old = row["id"], row["folder"]
-            db.execute("UPDATE albums SET folder = ?, title = ? WHERE id = ?",
-                       (ROOT_FOLDER, UNSORTED_TITLE, album_id))
-            if old and (ORIGINALS_DIR / old).is_dir():
-                for f in (ORIGINALS_DIR / old).iterdir():
-                    if f.is_file() and not (ORIGINALS_DIR / f.name).exists():
-                        try:
-                            shutil.move(str(f), str(ORIGINALS_DIR / f.name))
-                        except OSError as e:
-                            app.logger.warning("Could not move %s back: %s", f, e)
-                try:
-                    (ORIGINALS_DIR / old).rmdir()
-                except OSError:
-                    pass
+        album_id = db.execute(
+            "INSERT INTO albums (title, description, created_at, folder) VALUES (?, ?, ?, ?)",
+            (UNSORTED_TITLE, "Photos straight in the originals folder, not in an album folder.",
+             now(), ROOT_FOLDER)).lastrowid
         db.commit()
         return album_id
 
@@ -1073,7 +1021,7 @@ def place_loose_photos(db):
                        "WHERE id = ?", (filename, f.name if changed else photo["original_name"],
                                         width, height, photo["id"]))
         if changed:
-            forget_meural_copy(db, photo["id"])
+            forget_published_copies(db, photo["id"])
             touched.append(target["id"])
         db.commit()
     return placed, touched, problems
@@ -1126,7 +1074,7 @@ def find_moved_photos(db):
                                (width, height, ph["id"]))
                 except OSError as e:
                     app.logger.warning("Could not make a thumbnail of %s: %s", f, e)
-                forget_meural_copy(db, ph["id"])
+                forget_published_copies(db, ph["id"])
         db.commit()
         new_files[Path(ph["filename"]).stem.lower()].remove((to, f))
         moved.append((filename, titles[ph["album_id"]], to["title"]))
@@ -1208,33 +1156,9 @@ def sync_all_folders(db, publish, delete_folders=False):
 
 
 def organize_album_folders():
-    """Give every album a folder and move each photo still straight in originals/ into
-    its album's folder (not those of <unsorted>, whose place that is). Runs at start; a
-    photo that can't be moved stays where it is."""
+    """Every album has a folder, holding its photos (see migrate.organize_album_folders)."""
     with closing(connect_db()) as db:
-        for a in db.execute("SELECT id, title FROM albums WHERE folder IS NULL ORDER BY id").fetchall():
-            db.execute("UPDATE albums SET folder = ? WHERE id = ?",
-                       (free_folder_name(db, a["title"], a["id"]), a["id"]))
-            db.commit()
-        for a in db.execute("SELECT folder FROM albums").fetchall():
-            try:
-                (ORIGINALS_DIR / a["folder"]).mkdir(exist_ok=True)
-            except OSError as e:
-                app.logger.warning("Could not create %s: %s", a["folder"], e)
-        rows = db.execute("SELECT p.filename, a.folder FROM photos p "
-                          "JOIN photo_albums pa ON pa.photo_id = p.id "
-                          "JOIN albums a ON a.id = pa.album_id").fetchall()
-        moved = 0
-        for r in rows:
-            src, dest = ORIGINALS_DIR / r["filename"], ORIGINALS_DIR / r["folder"] / r["filename"]
-            if src.is_file() and not dest.exists():
-                try:
-                    shutil.move(str(src), str(dest))
-                    moved += 1
-                except OSError as e:
-                    app.logger.warning("Could not move %s into %s: %s", r["filename"], r["folder"], e)
-        if moved:
-            print(f"Moved {moved} photo{'' if moved == 1 else 's'} into album folders.")
+        migrate.organize_album_folders(db, ORIGINALS_DIR, free_folder_name)
 
 
 def thumb_name(filename):
@@ -1301,6 +1225,14 @@ def store_original(stream, original, fmt, album_id):
     return filename, existing
 
 
+def forget_published_copies(db, photo_id):
+    """The photo's file changed: the copies on Meural and Google Photos are replaced by
+    the new file at their next sync."""
+    forget_meural_copy(db, photo_id)
+    # its old Google copy leaves the album at the next sync (Google can't delete it)
+    db.execute("DELETE FROM google_items WHERE photo_id = ?", (photo_id,))
+
+
 def forget_meural_copy(db, photo_id):
     """The photo's file changed: its Meural copy is deleted at the next sync and the new
     file is uploaded instead."""
@@ -1356,7 +1288,7 @@ def save_upload(file_storage, publish, album_id):
                    (filename, file_storage.filename, width, height,
                     int(publish or existing["published"]),
                     ts if publish_now else existing["published_at"], existing["id"]))
-        forget_meural_copy(db, existing["id"])
+        forget_published_copies(db, existing["id"])
         set_photo_album(existing["id"], album_id)
         db.commit()
         return existing["id"], True
@@ -1615,94 +1547,15 @@ def folder_usage(folder):
 
 
 def photos_left_behind():
-    """Photo files still in the old location after PHOTO_GRID_PHOTOS was set."""
-    if PHOTOS_DIR.resolve() == DATA_DIR.resolve() or not OLD_ORIGINALS_DIR.is_dir():
-        return []
-    return [f for f in OLD_ORIGINALS_DIR.rglob("*") if f.is_file() and not f.name.startswith(".")]
-
-
-STORAGE_MOVE = {"running": False, "done": 0, "total": 0, "error": None, "finished": None}
-
-
-def move_old_photos():
-    """Move originals and thumbnails from the old location (DATA_DIR) to PHOTOS_DIR.
-    Files that already exist at the destination are left in place (not overwritten)."""
-    STORAGE_MOVE.update(running=True, done=0, error=None, finished=None)
-    try:
-        jobs = [(f, ORIGINALS_DIR / f.relative_to(OLD_ORIGINALS_DIR)) for f in photos_left_behind()]
-        if OLD_THUMBS_DIR.is_dir():
-            jobs += [(f, THUMBS_DIR / f.name) for f in OLD_THUMBS_DIR.iterdir()
-                     if f.is_file() and not f.name.startswith(".")]
-        STORAGE_MOVE["total"] = len(jobs)
-        skipped = 0
-        for src, dest in jobs:
-            if dest.exists():
-                skipped += 1  # never overwrite; the old copy stays for you to check
-            else:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(src), str(dest))
-            STORAGE_MOVE["done"] += 1
-        organize_album_folders()
-        moved = len(jobs) - skipped
-        STORAGE_MOVE["finished"] = (
-            f"Moved {moved} file{'' if moved == 1 else 's'}"
-            + (f"; {skipped} {'file' if skipped == 1 else 'files'} already existed in the new "
-               f"location, so the old {'copy was' if skipped == 1 else 'copies were'} left in "
-               "place" if skipped else "") + ".")
-    except OSError as e:
-        STORAGE_MOVE["error"] = str(e)
-    finally:
-        STORAGE_MOVE["running"] = False
-
-
-GENERATED_NAME = re.compile(r"^[0-9a-f]{32}$")  # how uploads were named in earlier versions
-
-
-def photos_with_generated_names(db):
-    """Photos still stored under a generated name, that have an original name to use."""
-    return [r for r in db.execute("SELECT id, filename, original_name FROM photos ORDER BY id")
-            if GENERATED_NAME.match(Path(r["filename"]).stem) and (r["original_name"] or "").strip()]
+    return migrate.photos_left_behind(DATA_DIR, PHOTOS_DIR)
 
 
 def rename_to_original_names():
-    """Give photos stored under a generated name their original filename (the file and
-    its thumbnail). Never overwrites; a photo whose file is missing is left as it is.
-    A photo whose original name another photo already has keeps its name too, since
-    renaming it would overwrite that one. Returns (renamed, missing, taken)."""
-    db = get_db()
-    formats = {ext: fmt for fmt, ext in ALLOWED_FORMATS.items()}
-    renamed = skipped = taken = 0
-    for r in photos_with_generated_names(db):
-        old = r["filename"]
-        fmt = formats.get(Path(old).suffix.lower())
-        src = photo_file(r, db)
-        if fmt is None or not src.is_file():
-            skipped += 1
-            continue
-        stem, ext = clean_filename(r["original_name"], fmt)
-        new = stem + ext
-        if photo_named(db, stem, besides=old) is not None or (src.parent / new).exists() \
-                or (THUMBS_DIR / thumb_name(new)).exists():
-            taken += 1  # another photo has that name: renaming would overwrite it
-            continue
-        try:
-            os.rename(src, src.parent / new)
-        except OSError as e:
-            app.logger.warning("Could not rename %s: %s", old, e)
-            skipped += 1
-            continue
-        thumb_old, thumb_new = THUMBS_DIR / thumb_name(old), THUMBS_DIR / thumb_name(new)
-        if thumb_old.is_file() and not thumb_new.exists():
-            try:
-                os.rename(thumb_old, thumb_new)
-            except OSError as e:  # the photo still works; its thumbnail is made again below
-                app.logger.warning("Could not rename %s: %s", thumb_old, e)
-        db.execute("UPDATE photos SET filename = ? WHERE id = ?", (new, r["id"]))
-        db.commit()
-        if not thumb_new.is_file():
-            make_thumbnail(src.parent / new, thumb_new)
-        renamed += 1
-    return renamed, skipped, taken
+    """See migrate.rename_to_original_names. Returns (renamed, missing, taken)."""
+    return migrate.rename_to_original_names(
+        get_db(), thumbs_dir=THUMBS_DIR, formats=ALLOWED_FORMATS, photo_file=photo_file,
+        clean_filename=clean_filename, photo_named=photo_named, thumb_name=thumb_name,
+        make_thumbnail=make_thumbnail)
 
 
 @app.route("/admin/settings/storage", methods=["GET", "POST"])
@@ -1711,7 +1564,7 @@ def settings_storage():
     if request.method == "POST":
         action = request.form.get("action")
         if action == "rename":
-            if STORAGE_MOVE["running"]:
+            if migrate.STORAGE_MOVE["running"]:
                 flash("Photos are being moved. Try again when that's done.", "error")
             else:
                 renamed, skipped, taken = rename_to_original_names()
@@ -1723,7 +1576,7 @@ def settings_storage():
                       "ok" if not (skipped or taken) else "error")
             return redirect(url_for("settings_storage"))
         if action == "folders_sync":
-            if STORAGE_MOVE["running"]:
+            if migrate.STORAGE_MOVE["running"]:
                 flash("Photos are being moved. Try again when that's done.", "error")
                 return redirect(url_for("settings_storage"))
             r = sync_all_folders(get_db(), request.form.get("publish") == "1",
@@ -1762,8 +1615,9 @@ def settings_storage():
             return redirect(url_for("settings_storage"))
         if action != "move":
             abort(400)
-        if not STORAGE_MOVE["running"] and photos_left_behind():
-            threading.Thread(target=move_old_photos, daemon=True, name="move-photos").start()
+        if not migrate.STORAGE_MOVE["running"] and photos_left_behind():
+            threading.Thread(target=migrate.move_old_photos, daemon=True, name="move-photos",
+                             args=(DATA_DIR, PHOTOS_DIR, organize_album_folders)).start()
         return redirect(url_for("settings_storage"))
     db = get_db()
     photo_count = db.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
@@ -1779,8 +1633,8 @@ def settings_storage():
         from_env=bool(os.environ.get("PHOTO_GRID_PHOTOS")),
         originals=folder_usage(ORIGINALS_DIR), thumbs=folder_usage(THUMBS_DIR),
         free=free, photo_count=photo_count, missing=missing,
-        left_behind=len(photos_left_behind()), move=STORAGE_MOVE,
-        generated=len(photos_with_generated_names(db)), new_folders=new_album_folders(db))
+        left_behind=len(photos_left_behind()), move=migrate.STORAGE_MOVE,
+        generated=len(migrate.photos_with_generated_names(db)), new_folders=new_album_folders(db))
 
 
 @app.template_filter("filesize")
@@ -2376,6 +2230,233 @@ def meural_status():
     return jsonify(MEURAL_SYNC.state)
 
 
+# ---------------------------------------------------------------- google photos
+# One-way sync: an album becomes a Google Photos album holding its published photos.
+# Set up in Settings → Google Photos, with an OAuth client of the user's own Google
+# Cloud project (see google_photos for what the API allows).
+
+GOOGLE_SYNC = meural.SyncRunner("google-sync")
+
+
+def google_config(db=None):
+    """(client id, client secret) of the user's Google Cloud project."""
+    db = db or get_db()
+    return db_setting(db, "google_client_id"), db_setting(db, "google_client_secret")
+
+
+def save_google_auth(auth):
+    """Persist refreshed tokens; called from request and sync threads."""
+    with closing(connect_db()) as db:
+        db_set_setting(db, "google_auth", json.dumps(auth))
+
+
+def google_client(db=None):
+    db = db or get_db()
+    raw = db_setting(db, "google_auth")
+    client_id, secret = google_config(db)
+    if not (raw and client_id and secret):
+        return None
+    return google_photos.GooglePhotos(json.loads(raw), client_id, secret, save_google_auth)
+
+
+def google_link(db, album_id):
+    """The album's Google Photos sync, if it ever had one."""
+    return db.execute("SELECT * FROM google_albums WHERE album_id = ?", (album_id,)).fetchone()
+
+
+def google_synced(db, album_id):
+    link = google_link(db, album_id)
+    return bool(link and link["active"])
+
+
+def run_google_sync(album_ids, job_name):
+    """Sync the given albums to Google Photos in the background. False if a sync is
+    already running."""
+    def job(log):
+        with closing(connect_db()) as db:
+            client = google_client(db)
+            if client is None:
+                raise google_photos.AuthError("Not connected to Google Photos.")
+            client.log = log
+            failed = 0
+            for album_id in album_ids:
+                try:
+                    google_photos.sync_album(client, db, album_id, photo_file, log)
+                except google_photos.AuthError:
+                    raise
+                except google_photos.PartialSync:
+                    failed += 1  # already recorded on the album
+                except Exception as e:
+                    failed += 1
+                    log(f"Album {album_id}: {e}")
+                    db.execute("UPDATE google_albums SET last_sync = ?, last_result = ?, "
+                               "last_ok = 0 WHERE album_id = ?", (now(), str(e)[:500], album_id))
+                    db.commit()
+            if failed:
+                raise google_photos.GoogleError(f"{failed} album(s) didn't sync completely. "
+                                                "Run the sync again to retry.")
+
+    return GOOGLE_SYNC.start(job_name, job)
+
+
+def google_pending_login():
+    """The Google login waiting for its answer (the address Google sent the browser to)."""
+    pending = session.get("google_login")
+    if pending and pending.get("expires", 0) < time.time():
+        session.pop("google_login", None)
+        return None
+    return pending
+
+
+def finish_google_login(address):
+    """Finish connecting with the address Google sent the browser to (its query string
+    on the callback, or the whole address pasted on the settings page)."""
+    pending = google_pending_login()
+    client_id, secret = google_config()
+    try:
+        code = google_photos.code_from_redirect(address, pending)
+        auth, email = google_photos.finish_login(client_id, secret, code, pending)
+    except google_photos.GoogleError as e:
+        flash(str(e), "error")
+        return
+    except requests.RequestException:
+        flash("Couldn't reach Google. Check the server's internet connection and try again.", "error")
+        return
+    session.pop("google_login", None)
+    save_google_auth(auth)
+    set_setting("google_account", email or "your Google account")
+    flash(f"Connected to Google Photos as {email or 'your Google account'}. Click Sync with "
+          "Google Photos on an album's Manage page to publish it.", "ok")
+
+
+@app.route("/admin/settings/google", methods=["GET", "POST"])
+@login_required
+def settings_google():
+    db = get_db()
+    back = redirect(url_for("settings_google"))
+    if request.method == "GET":
+        client_id, secret = google_config(db)
+        albums = db.execute(
+            "SELECT g.*, a.title FROM google_albums g JOIN albums a ON a.id = g.album_id "
+            "WHERE g.active = 1 ORDER BY a.title COLLATE NOCASE").fetchall()
+        return render_template(
+            "settings_google.html", client_id=client_id or "", has_secret=bool(secret),
+            connected=google_client(db) is not None, account=get_setting("google_account"),
+            pending=google_pending_login(), albums=albums, sync=GOOGLE_SYNC.state,
+            loopback=google_photos.is_loopback(request.host),
+            redirect_uri=google_photos.redirect_uri(request.host, url_for("google_callback")))
+    action = request.form.get("action")
+    if action == "save":
+        client_id = request.form.get("client_id", "").strip()
+        secret = request.form.get("client_secret", "").strip()
+        old_id, old_secret = google_config(db)
+        if not client_id.endswith(".apps.googleusercontent.com"):
+            flash("That isn't a Client ID: it ends in .apps.googleusercontent.com.", "error")
+        elif not (secret or old_secret):
+            flash("Enter the Client secret too.", "error")
+        else:
+            db_set_setting(db, "google_client_id", client_id)
+            if secret:
+                db_set_setting(db, "google_client_secret", secret)
+            if client_id != old_id and db_setting(db, "google_auth"):
+                db_set_setting(db, "google_auth", None)  # that login belongs to the old client
+                db_set_setting(db, "google_account", None)
+                flash("Saved. The Client ID changed, so connect to Google Photos again.", "ok")
+            else:
+                flash("Saved. Now click Connect to Google Photos." if not db_setting(db, "google_auth")
+                      else "Saved.", "ok")
+        return back
+    if action == "connect":
+        client_id, secret = google_config(db)
+        if not (client_id and secret):
+            flash("Enter the Client ID and secret of your Google Cloud project first.", "error")
+            return back
+        url, pending = google_photos.start_login(client_id, request.host, url_for("google_callback"))
+        session["google_login"] = pending
+        return redirect(url)
+    if action == "paste":
+        finish_google_login(request.form.get("address", ""))
+        return back
+    if action == "cancel":
+        session.pop("google_login", None)
+        return back
+    if GOOGLE_SYNC.state["running"]:
+        flash("A Google Photos sync is running. Try again when it's done.", "error")
+        return back
+    if action == "disconnect":
+        raw = db_setting(db, "google_auth")
+        if raw:
+            google_photos.revoke(json.loads(raw))
+        db_set_setting(db, "google_auth", None)
+        db_set_setting(db, "google_account", None)
+        flash("Disconnected from Google Photos. The albums and photos already in Google Photos "
+              "stay there.", "ok")
+    elif action == "sync_all":
+        ids = [r[0] for r in db.execute("SELECT album_id FROM google_albums WHERE active = 1")]
+        if google_client(db) is None:
+            flash("Connect to Google Photos first.", "error")
+        elif not ids:
+            flash("No album syncs to Google Photos yet. Click Sync with Google Photos on an "
+                  "album's Manage page.", "error")
+        else:
+            run_google_sync(ids, f"{len(ids)} album{'' if len(ids) == 1 else 's'} to Google Photos")
+    else:
+        abort(400)
+    return back
+
+
+@app.route("/admin/google/callback")
+@login_required
+def google_callback():
+    """Where Google sends the browser back after the login, when it's on this computer."""
+    finish_google_login(request.query_string.decode())
+    return redirect(url_for("settings_google"))
+
+
+@app.route("/admin/albums/<int:album_id>/google", methods=["POST"])
+@login_required
+def google_send_album(album_id):
+    """Sync an album to its own Google Photos album (action "sync", also to resync), or
+    stop syncing it ("unsync"). The Google album stays: the API can't delete it."""
+    db = get_db()
+    album = db.execute("SELECT * FROM albums WHERE id = ?", (album_id,)).fetchone()
+    if album is None:
+        abort(404)
+    back = redirect(url_for("admin", album=album_id))
+    if google_client(db) is None:
+        flash("Connect to Google Photos in Settings → Google Photos first.", "error")
+        return back
+    if GOOGLE_SYNC.state["running"]:
+        flash("A Google Photos sync is running. Try again when it's done.", "error")
+        return back
+    action = request.form.get("action", "sync")
+    link = google_link(db, album_id)
+    if action == "unsync":
+        if not (link and link["active"]):
+            flash(f"“{album['title']}” doesn't sync to Google Photos.", "error")
+        else:
+            db.execute("UPDATE google_albums SET active = 0 WHERE album_id = ?", (album_id,))
+            db.commit()
+            flash(f"“{album['title']}” no longer syncs to Google Photos. Its album in Google "
+                  "Photos stays as it is; delete it there if you don't want it any more.", "ok")
+        return back
+    if action != "sync":
+        abort(400)
+    if link is None:
+        db.execute("INSERT INTO google_albums (album_id) VALUES (?)", (album_id,))
+    else:
+        db.execute("UPDATE google_albums SET active = 1 WHERE album_id = ?", (album_id,))
+    db.commit()
+    run_google_sync([album_id], f"“{album['title']}” to Google Photos")
+    return back
+
+
+@app.route("/admin/google/status")
+@login_required
+def google_status():
+    return jsonify(GOOGLE_SYNC.state)
+
+
 @app.errorhandler(400)
 @app.errorhandler(403)
 @app.errorhandler(404)
@@ -2389,27 +2470,9 @@ def http_error(e):
     return render_template("error.html", code=e.code, message=message), e.code
 
 
-def one_album_per_photo():
-    """Every photo is in exactly one album: keep the first album of photos that
-    were in several, and put photos without an album into "<unsorted>"."""
-    with closing(connect_db()) as db:
-        db.execute("DELETE FROM photo_albums WHERE rowid NOT IN "
-                   "(SELECT MIN(rowid) FROM photo_albums GROUP BY photo_id)")
-        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_photo_albums_photo "
-                   "ON photo_albums(photo_id)")
-        loose = [r[0] for r in db.execute(
-            "SELECT id FROM photos WHERE id NOT IN (SELECT photo_id FROM photo_albums)")]
-        if loose:
-            album_id = db.execute("SELECT id FROM albums WHERE folder = ?",
-                                  (ROOT_FOLDER,)).fetchone()[0]
-            db.executemany("INSERT INTO photo_albums (photo_id, album_id) VALUES (?, ?)",
-                           [(pid, album_id) for pid in loose])
-        db.commit()
-
-
 init_db()
-ensure_unsorted_album()
-one_album_per_photo()
+with closing(connect_db()) as _db:
+    migrate.one_album_per_photo(_db, ensure_unsorted_album())
 organize_album_folders()
 
 if __name__ == "__main__":
