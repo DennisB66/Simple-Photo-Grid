@@ -14,15 +14,16 @@
       <a href="{{ url_for('index') }}" {% if request.endpoint == 'index' %}class="active"{% endif %}>Photos</a>
       <a href="{{ url_for('albums') }}" {% if request.endpoint in ('albums', 'album_page') %}class="active"{% endif %}>Albums</a>
       {% if is_admin %}
-        {% if meural_on %}<a href="{{ url_for('meural_slideshow') }}" {% if request.endpoint == 'meural_slideshow' %}class="active"{% endif %}>Views</a>{% endif %}
+        {% if views_on %}<a href="{{ url_for('meural_slideshow') }}" {% if request.endpoint == 'meural_slideshow' %}class="active"{% endif %}>Views</a>{% endif %}
         <a href="{{ url_for('admin') }}" {% if request.endpoint == 'admin' %}class="active"{% endif %}>Manage</a>
         <details class="menu">
-          <summary {% if request.endpoint in ('settings_appearance', 'settings_meural', 'settings_google', 'settings_storage', 'settings_update_page') %}class="active"{% endif %}>Settings</summary>
+          <summary {% if request.endpoint in ('settings_appearance', 'settings_meural', 'settings_google', 'settings_homeassistant', 'settings_storage', 'settings_update_page') %}class="active"{% endif %}>Settings</summary>
           <div class="menu-items">
             <a href="{{ url_for('settings_appearance') }}" {% if request.endpoint == 'settings_appearance' %}class="active"{% endif %}>Appearance</a>
             <a href="{{ url_for('settings_storage') }}" {% if request.endpoint == 'settings_storage' %}class="active"{% endif %}>Storage &amp; Sync</a>
             <a href="{{ url_for('settings_meural') }}" {% if request.endpoint == 'settings_meural' %}class="active"{% endif %}>Meural Integration</a>
             <a href="{{ url_for('settings_google') }}" {% if request.endpoint == 'settings_google' %}class="active"{% endif %}>Google Photos</a>
+            <a href="{{ url_for('settings_homeassistant') }}" {% if request.endpoint == 'settings_homeassistant' %}class="active"{% endif %}>Home Assistant</a>
             <a href="{{ url_for('settings_update_page') }}" {% if request.endpoint == 'settings_update_page' %}class="active"{% endif %}>Software update</a>
           </div>
         </details>

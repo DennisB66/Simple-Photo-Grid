@@ -18,17 +18,17 @@
   {% endif %}
 {% endmacro %}
 <section class="card" id="views">
-    <h1>Views <small class="muted">· sets of albums{{ ', for the slideshow and Meural playlists' if local_on and cloud_on
-      else ' for the slideshow' if local_on else ', synced as Meural playlists' }}</small></h1>
-    {% if local_on %}
+    <h1>Views <small class="muted">· sets of albums{{ ', for the slideshow and Meural playlists' if slideshow_on and cloud_on
+      else ' for the slideshow' if slideshow_on else ', synced as Meural playlists' }}</small></h1>
+    {% if slideshow_on %}
       <p class="muted">A view is a set of albums: the slideshow above shows one, with the photos of all its albums.
         Only published photos are used unless you tick <em>Include drafts</em>.</p>
     {% endif %}
     {% if cloud_on %}
-      <p class="muted">{{ 'A view is a set of albums. ' if not local_on }}<em>Sync all views</em> sends each view to your
+      <p class="muted">{{ 'A view is a set of albums. ' if not slideshow_on }}<em>Sync all views</em> sends each view to your
         Meural Canvas through the Meural cloud, where it becomes a playlist with the photos of its albums, with the same
         titles and captions. When you add, remove or delete photos in those albums, or change the view's albums, the
-        playlist follows the next time you sync.{{ ' Only published photos are used unless you tick <em>Include drafts</em>.'|safe if not local_on }}</p>
+        playlist follows the next time you sync.{{ ' Only published photos are used unless you tick <em>Include drafts</em>.'|safe if not slideshow_on }}</p>
       {% if not connected %}
         <p class="flash">To sync views to Meural, connect your Meural account in
           <a href="{{ url_for('settings_meural') }}#account">Settings → Meural Integration</a>.</p>

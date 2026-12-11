@@ -1,9 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Views · {{ site_title }}{% endblock %}
 {% block content %}
-  {% if local_on %}
+  {% if slideshow_on %}
+  {% set screens = (['your Canvas'] if local_on else []) + (['Home Assistant'] if ha_on else []) %}
   <section class="card" id="local">
-    <h1>Slideshow <small class="muted">· on your Canvas, without the Meural cloud</small></h1>
+    <h1>Slideshow <small class="muted">· on {{ screens|join(' and ') }}{{ ', without the Meural cloud' if local_on }}</small></h1>
+    {% if local_on %}
     <p class="muted">Simple Photo Grid can also send photos straight to the Canvas over your own network: instantly,
       and without a Meural account. The Canvas doesn't keep these photos. One stays up until the Canvas shows its next
       slide, or until the next photo arrives from here. Use <em>Show on Canvas</em> on a photo on the Manage page, or
@@ -15,8 +17,13 @@
     {% else %}
       <p class="muted">First add your Canvas's network address in <a href="{{ url_for('settings_meural') }}#local">Settings → Meural Integration</a>.</p>
     {% endif %}
+    {% endif %}
+    {% if ha_on %}
+      <p class="muted">Home Assistant shows the photo on show as a camera{{ ', the same photo as the Canvas' if local_on and frames }}.
+        Its links and set-up are in <a href="{{ url_for('settings_homeassistant') }}">Settings → Home Assistant</a>.</p>
+    {% endif %}
 
-    {% if frames %}
+    {% if (local_on and frames) or ha_on %}
       {% if slideshow.running %}
         {% set showing = views|selectattr('id', 'equalto', slideshow.view_id)|first %}
         <div class="slideshow-status" data-running="1">
@@ -51,6 +58,7 @@
               <button name="action" value="start" class="toggle" aria-pressed="false" title="The slideshow is off"><span class="knob"></span>Start slideshow</button>
             {% endif %}
           </div>
+          {% if local_on and frames %}
           <p class="muted">The slideshow keeps running while Simple Photo Grid runs, also after a restart. A Canvas that's
             asleep is skipped, not woken up. The Canvas's own playlists keep playing in between, and can show before the
             next photo arrives from here. To show only this slideshow, remove them with <em>Remove all photos from Canvas</em>
@@ -59,6 +67,9 @@
             a NAS, or a copy of this one's <code>data</code> folder) also runs a slideshow on this Canvas, both send photos and
             each photo stays up shorter than the time set here. The Canvas can't tell them apart, so stop the slideshow on the
             copy you don't use; it then also stays off after a restart.</p>
+          {% else %}
+          <p class="muted">The slideshow keeps running while Simple Photo Grid runs, also after a restart.</p>
+          {% endif %}
         </form>
       {% else %}
         <p class="muted">Create a view first, under <a href="#new-view">New view</a> below.</p>

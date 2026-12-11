@@ -1,6 +1,7 @@
 """Simple Photo Grid - a small self-hosted server to upload photos and publish them."""
 
 import filecmp
+import io
 import json
 import re
 import os
@@ -19,7 +20,7 @@ from pathlib import Path
 
 from flask import (Flask, abort, flash, g, jsonify, redirect, render_template,
                    request, send_from_directory, session, url_for)
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import requests
@@ -29,7 +30,7 @@ import meural
 import migrate
 import updater
 
-APP_VERSION = "0.8"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.8.1"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -294,7 +295,7 @@ def csrf_token():
 
 @app.before_request
 def check_csrf():
-    if request.method == "POST":
+    if request.method == "POST" and not request.path.startswith("/ha/"):  # those: ha_token
         sent = request.form.get("csrf") or request.headers.get("X-CSRF-Token")
         if not sent or not secrets.compare_digest(sent, session.get("csrf", "")):
             abort(400, "Invalid or missing CSRF token. Reload the page and try again.")
@@ -310,6 +311,16 @@ def local_mode():
     """Meural Local mode (Settings page): the slideshow and Show on Canvas, straight to
     the Canvas over the local network."""
     return get_setting("meural_local") == "1"
+
+
+def ha_enabled():
+    """Home Assistant (Settings page): the slideshow's photo at a private link, for a
+    camera in Home Assistant. Also runs the slideshow without a Canvas."""
+    return get_setting("ha_enabled") == "1"
+
+
+# The Views page and its slideshow, open with Meural off when Home Assistant is on.
+SLIDESHOW_ENDPOINTS = {"meural_slideshow", "meural_local_slideshow", "meural_view", "meural_status"}
 
 
 def meural_enabled():
@@ -328,7 +339,7 @@ def meural_switch():
     """With the integration off, its pages are closed (login and settings are kept)."""
     endpoint = request.endpoint or ""
     if (endpoint == "admin_meural" or endpoint.startswith("meural_")) and is_admin() \
-            and not meural_enabled():
+            and not meural_enabled() and not (endpoint in SLIDESHOW_ENDPOINTS and ha_enabled()):
         if request.method == "GET" and endpoint == "meural_status":
             return jsonify(running=False, log=[], error=None, job=None)
         flash("The Meural integration is switched off. Switch it on here to use it.", "error")
@@ -340,6 +351,7 @@ def inject_globals():
     return {"csrf_token": csrf_token, "is_admin": is_admin(),
             "site_title": app.config["SITE_TITLE"],
             "meural_on": is_admin() and meural_enabled(), "theme": site_theme(),
+            "views_on": is_admin() and (meural_enabled() or ha_enabled()),
             "meural_local": is_admin() and local_mode(),
             "canvas_on": is_admin() and local_mode() and bool(get_setting("canvas_frames")
                                                              not in (None, "[]"))}
@@ -1479,8 +1491,8 @@ def settings_meural():
         cloud, local = request.form.get("meural_cloud") == "1", request.form.get("meural_local") == "1"
         set_setting("meural_cloud", "1" if cloud else "0")
         set_setting("meural_local", "1" if local else "0")
-        if not local and CANVAS_SLIDESHOW.state["running"]:
-            CANVAS_SLIDESHOW.stop()
+        if not local and not ha_enabled() and CANVAS_SLIDESHOW.state["running"]:
+            CANVAS_SLIDESHOW.stop()  # no screen left (with Home Assistant on, it goes on there)
         if not (cloud or local) and (was_cloud or was_local):
             flash("Meural integration switched off. Your Meural login and settings are kept "
                   "for when you switch a mode back on.", "ok")
@@ -1695,8 +1707,19 @@ def save_slideshow(config):
         db.close()
 
 
-CANVAS_SLIDESHOW = meural.LocalSlideshow(connect_db, photo_file, canvas_frames,
-                                         save_slideshow)
+def slideshow_frames():
+    """The Canvas frames the slideshow sends to: those set, in Local mode only."""
+    with closing(connect_db()) as db:
+        return canvas_frames(db) if db_setting(db, "meural_local") == "1" else []
+
+
+def slideshow_to_home_assistant():
+    with closing(connect_db()) as db:
+        return db_setting(db, "ha_enabled") == "1"
+
+
+CANVAS_SLIDESHOW = meural.LocalSlideshow(connect_db, photo_file, slideshow_frames,
+                                         save_slideshow, slideshow_to_home_assistant)
 SLIDESHOW_INTERVALS = [(30, "30 seconds"), (60, "1 minute"), (120, "2 minutes"),
                        (300, "5 minutes"), (600, "10 minutes"), (900, "15 minutes"),
                        (1800, "30 minutes"), (3600, "1 hour"), (10800, "3 hours")]
@@ -1707,7 +1730,8 @@ def resume_slideshow():
     db = connect_db()
     try:
         raw = db_setting(db, "canvas_slideshow")
-        on = db_setting(db, "meural_local") == "1"  # the slideshow is Local mode
+        # the slideshow needs a screen: the Canvas (Local mode) or Home Assistant
+        on = db_setting(db, "meural_local") == "1" or db_setting(db, "ha_enabled") == "1"
     finally:
         db.close()
     if raw and on:
@@ -1775,6 +1799,7 @@ def views_context(db):
         except meural.MeuralError as e:
             device_error = str(e)
     return {"connected": client is not None, "cloud_on": cloud_mode(), "local_on": local_mode(),
+            "ha_on": ha_enabled(), "slideshow_on": local_mode() or ha_enabled(),
             "account_saved": get_setting("meural_auth") is not None,
             "devices": devices, "device_error": device_error,
             "device_name": meural.device_name, "albums": album_summaries(admin=True),
@@ -2178,9 +2203,11 @@ def update_canvas_frames(addresses):
     if frames:
         flash(f"Found {', '.join(f['name'] + ' (' + f['address'] + ')' for f in frames)}.", "ok")
     else:
-        if CANVAS_SLIDESHOW.state["running"]:
+        if CANVAS_SLIDESHOW.state["running"] and not ha_enabled():
             CANVAS_SLIDESHOW.stop()
-        flash("Canvas addresses removed.", "ok")
+        flash("Canvas addresses removed."
+              + (" The slideshow goes on in Home Assistant." if CANVAS_SLIDESHOW.state["running"] else ""),
+              "ok")
     return True
 
 
@@ -2203,7 +2230,7 @@ def meural_local_slideshow():
     elif action == "next":
         CANVAS_SLIDESHOW.next()
         time.sleep(1)  # usually enough for the next photo to be on its way
-    elif action == "start" and not local_mode():
+    elif action == "start" and not (local_mode() or ha_enabled()):
         flash(CLOUD_MODE_MSG, "error")
     elif action == "start":
         view_id = request.form.get("view_id", type=int)
@@ -2211,8 +2238,8 @@ def meural_local_slideshow():
         if interval not in dict(SLIDESHOW_INTERVALS) or not get_db().execute(
                 "SELECT 1 FROM publish_views WHERE id = ?", (view_id,)).fetchone():
             abort(400)
-        if not canvas_frames(get_db()):
-            flash("Add your Canvas first.", "error")
+        if not slideshow_frames() and not ha_enabled():
+            flash("Add your Canvas first, or switch on Home Assistant in Settings.", "error")
             return back
         CANVAS_SLIDESHOW.start({"view_id": view_id, "interval": interval,
                                 "shuffle": request.form.get("shuffle") == "1",
@@ -2228,6 +2255,111 @@ def meural_local_slideshow():
 @login_required
 def meural_status():
     return jsonify(MEURAL_SYNC.state)
+
+
+# --------------------------------------------------------------- home assistant
+# The slideshow's photo on show, for Home Assistant: its Generic Camera integration
+# fetches /ha/<token>/photo.jpg (a picture card shows it), a REST sensor can read the
+# title and caption from photo.json, and a REST command can POST next. Home Assistant
+# can't log in, and the slideshow may show drafts, so the links hold a secret token.
+
+def ha_token():
+    """The secret in the Home Assistant links, made when first needed."""
+    token = get_setting("ha_token")
+    if not token:
+        token = secrets.token_urlsafe(24)
+        set_setting("ha_token", token)
+    return token
+
+
+def check_ha_token(token):
+    """404 unless Home Assistant is on and the link's token is right."""
+    saved = get_setting("ha_token") or ""
+    if not (ha_enabled() and saved and secrets.compare_digest(token, saved)):
+        abort(404)
+
+
+_HA_PLACEHOLDER = {}
+
+
+def ha_placeholder():
+    """A dark picture saying the slideshow hasn't shown a photo yet."""
+    if "jpeg" not in _HA_PLACEHOLDER:
+        img = Image.new("RGB", (1280, 720), (24, 24, 27))
+        draw = ImageDraw.Draw(img)
+        text = f"{app.config['SITE_TITLE']}\nStart the slideshow on the Views page"
+        font = ImageFont.load_default(size=40)
+        box = draw.multiline_textbbox((0, 0), text, font=font, align="center", spacing=16)
+        draw.multiline_text(((1280 - box[2]) / 2, (720 - box[3]) / 2), text, font=font,
+                            fill=(170, 170, 178), align="center", spacing=16)
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=85)
+        _HA_PLACEHOLDER["jpeg"] = out.getvalue()
+    return _HA_PLACEHOLDER["jpeg"]
+
+
+@app.route("/ha/<token>/photo.jpg")
+def ha_photo(token):
+    check_ha_token(token)
+    resp = app.response_class(CANVAS_SLIDESHOW.image or ha_placeholder(), mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/ha/<token>/photo.json")
+def ha_info(token):
+    check_ha_token(token)
+    shown = CANVAS_SLIDESHOW.shown or {}
+    return jsonify(running=CANVAS_SLIDESHOW.state["running"], title=shown.get("title") or "",
+                   caption=shown.get("caption") or "", album=shown.get("album") or "",
+                   view=shown.get("view") or "", photo_id=shown.get("id"),
+                   shown_at=shown.get("shown_at"))
+
+
+@app.route("/ha/<token>/next", methods=["POST"])
+def ha_next(token):
+    check_ha_token(token)
+    if not CANVAS_SLIDESHOW.state["running"]:
+        return jsonify(ok=False, error="The slideshow isn't running."), 409
+    CANVAS_SLIDESHOW.next()
+    return jsonify(ok=True)
+
+
+@app.route("/admin/settings/homeassistant", methods=["GET", "POST"])
+@login_required
+def settings_homeassistant():
+    if request.method == "POST":
+        action = request.form.get("action")
+        if action == "save":
+            on = request.form.get("ha_enabled") == "1"
+            was = ha_enabled()
+            set_setting("ha_enabled", "1" if on else "0")
+            if on:
+                ha_token()
+            if on and not was:
+                flash("Home Assistant on. Add the camera in Home Assistant with the link below, then "
+                      "start the slideshow on the Views page.", "ok")
+            elif was and not on:
+                if CANVAS_SLIDESHOW.state["running"] and not slideshow_frames():
+                    CANVAS_SLIDESHOW.stop()  # it has no screen left
+                flash("Home Assistant off: the links below stop working.", "ok")
+            else:
+                flash("Settings saved.", "ok")
+        elif action == "new_token":
+            set_setting("ha_token", secrets.token_urlsafe(24))
+            flash("New links made: the old ones stop working. Update them in Home Assistant.", "ok")
+        else:
+            abort(400)
+        return redirect(url_for("settings_homeassistant"))
+    on = ha_enabled()
+    token = ha_token() if on else None
+    base = request.host_url.rstrip("/")
+    return render_template(
+        "settings_homeassistant.html", ha_on=on, slideshow=CANVAS_SLIDESHOW.state,
+        photo_url=f"{base}/ha/{token}/photo.jpg" if on else None,
+        info_url=f"{base}/ha/{token}/photo.json" if on else None,
+        next_url=f"{base}/ha/{token}/next" if on else None,
+        local_host=google_photos.is_loopback(request.host))
 
 
 # ---------------------------------------------------------------- google photos

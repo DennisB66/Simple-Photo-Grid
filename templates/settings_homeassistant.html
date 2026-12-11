@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Home Assistant · Settings · {{ site_title }}{% endblock %}
+{% block content %}
+  {% include "_settings_tabs.html" %}
+  <section class="card settings" id="homeassistant">
+    <h1>Home Assistant</h1>
+    <p class="muted">Show the slideshow in Home Assistant: the photo on show is at a private link that Home Assistant
+      shows as a camera, for example in a picture card on a wall tablet. It's the slideshow on the
+      <a href="{{ url_for('meural_slideshow') }}">Views</a> page, with its view, timing and shuffle; with a Canvas set up,
+      both show the same photo. Without a Canvas, the slideshow runs for Home Assistant alone.</p>
+    <form method="post" action="{{ url_for('settings_homeassistant') }}">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label class="switch-row">
+        <input type="checkbox" name="ha_enabled" value="1" {{ 'checked' if ha_on }}>
+        <span><strong>Show the slideshow in Home Assistant</strong><br>
+          <small class="muted">Makes the links below work. Anyone with a link sees the photo on show, including drafts
+            when the slideshow includes them, so keep the links private.</small></span>
+      </label>
+      <div class="actions"><button name="action" value="save">Save settings</button></div>
+    </form>
+
+    {% if ha_on %}
+      <h2 id="status">Slideshow</h2>
+      <p class="muted">{% if slideshow.running %}<span class="badge-inline on">Running</span>
+        {% if slideshow.current %}showing <strong>{{ slideshow.current.title or ('photo ' ~ slideshow.current.id) }}</strong>.{% endif %}
+        {% else %}Not running: Home Assistant shows the last photo, or a placeholder. Start it on the
+        <a href="{{ url_for('meural_slideshow') }}">Views</a> page.{% endif %}</p>
+
+      <h2 id="links">Links</h2>
+      {% if local_host %}
+        <p class="flash error">You opened this page as <code>{{ request.host }}</code>, which only works on this computer.
+          In Home Assistant, use this computer's network address instead (e.g. <code>http://192.168.1.10:8000</code>),
+          and start Simple Photo Grid with <code>PHOTO_GRID_HOST=0.0.0.0</code> so other devices can reach it.</p>
+      {% endif %}
+      <label>Photo on show (JPEG) <input value="{{ photo_url }}" readonly onfocus="this.select()"></label>
+      <label>Title, caption, album and view (JSON) <input value="{{ info_url }}" readonly onfocus="this.select()"></label>
+      <label>Next photo (POST) <input value="{{ next_url }}" readonly onfocus="this.select()"></label>
+      <form method="post" action="{{ url_for('settings_homeassistant') }}" class="actions">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <button name="action" value="new_token" class="secondary"
+                onclick="return confirm('Make new links? The old ones stop working, so update them in Home Assistant.')">Make new links</button>
+      </form>
+
+      <h2 id="setup">In Home Assistant</h2>
+      <ol class="steps">
+        <li><strong>The camera:</strong> <em>Settings → Devices &amp; services → Add integration → Generic Camera</em>.
+          Paste the <em>Photo on show</em> link as <em>Still image URL</em>, leave <em>Stream source</em>,
+          <em>Username</em> and <em>Password</em> empty (the secret in the link is the password) and set the frame rate to 1. This makes a camera entity, e.g. <code>camera.simple_photo_grid</code>.</li>
+        <li><strong>The card:</strong> on a dashboard, add a card, choose <em>Manual</em> and paste:
+          <pre>type: picture-entity
+entity: camera.simple_photo_grid
+camera_view: auto
+show_name: false
+show_state: false</pre>
+          The card fetches the photo every 10 seconds, so a new slide shows within 10 seconds.</li>
+        <li><strong>Title and caption</strong> (optional): add to <code>configuration.yaml</code> and restart Home Assistant:
+          <pre>rest:
+  - resource: {{ info_url }}
+    scan_interval: 15
+    sensor:
+      - name: Photo Grid photo
+        value_template: "{% raw %}{{ value_json.title }}{% endraw %}"
+        json_attributes: [caption, album, view, shown_at, running]</pre>
+          Then show <code>sensor.photo_grid_photo</code> under the photo, e.g. in a Markdown card with
+          <code>{% raw %}{{ states('sensor.photo_grid_photo') }}{% endraw %}</code>.</li>
+        <li><strong>A Next button</strong> (optional): add to <code>configuration.yaml</code>:
+          <pre>rest_command:
+  photo_grid_next:
+    url: {{ next_url }}
+    method: post</pre>
+          and use the action <code>rest_command.photo_grid_next</code> on a button, or as the card's
+          <code>tap_action</code>.</li>
+      </ol>
+    {% endif %}
+  </section>
+{% endblock %}

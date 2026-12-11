@@ -793,15 +793,19 @@ def show_on_frames(frames, jpeg, skip_sleeping=False):
 
 
 class LocalSlideshow:
-    """Shows the photos of one view on the frames, one every `interval` seconds, over the
-    local network. Frames that are asleep are skipped (they aren't woken up)."""
+    """Shows the photos of one view, one every `interval` seconds, on its screens: the
+    Canvas frames over the local network (frames that are asleep are skipped, not woken
+    up), and Home Assistant, which fetches the photo on show (`image`, a JPEG)."""
 
-    def __init__(self, connect, photo_file, frames, save):
+    def __init__(self, connect, photo_file, frames, save, to_home_assistant=lambda: False):
         self.connect, self.photo_file = connect, photo_file  # photo_file(row) -> Path
         self.frames, self.save = frames, save  # frames() -> [frame]; save(config or None)
+        self.to_home_assistant = to_home_assistant  # () -> bool
         self._lock = threading.Lock()
         self._stop = self._wake = None
         self.state = {"running": False}
+        self.image = None  # JPEG of the photo on show (kept after a stop), for Home Assistant
+        self.shown = None  # that photo's {"id", "title", "caption", "album", "view", "shown_at"}
 
     def start(self, config):
         """config: {"view_id", "interval", "shuffle", "include_drafts"}"""
@@ -830,19 +834,29 @@ class LocalSlideshow:
     def _photos(self, config):
         db = self.connect()
         drafts = 1 if config.get("include_drafts") else 0
+        cols = "p.id, p.filename, p.title, p.caption, a.title AS album"
         try:
             if "view_id" not in config:  # a slideshow started before views (one album)
                 return db.execute(
-                    "SELECT p.id, p.filename, p.title FROM photos p "
-                    "JOIN photo_albums pa ON pa.photo_id = p.id "
+                    f"SELECT {cols} FROM photos p "
+                    "JOIN photo_albums pa ON pa.photo_id = p.id JOIN albums a ON a.id = pa.album_id "
                     "WHERE pa.album_id = ? AND (p.published = 1 OR ?) ORDER BY p.id",
                     (config["album_id"], drafts)).fetchall()
             return db.execute(
-                "SELECT DISTINCT p.id, p.filename, p.title FROM photos p "
-                "JOIN photo_albums pa ON pa.photo_id = p.id "
+                f"SELECT DISTINCT {cols} FROM photos p "
+                "JOIN photo_albums pa ON pa.photo_id = p.id JOIN albums a ON a.id = pa.album_id "
                 "JOIN publish_view_albums va ON va.album_id = pa.album_id "
                 "WHERE va.view_id = ? AND (p.published = 1 OR ?) ORDER BY p.id",
                 (config["view_id"], drafts)).fetchall()
+        finally:
+            db.close()
+
+    def _view_title(self, config):
+        db = self.connect()
+        try:
+            row = db.execute("SELECT title FROM publish_views WHERE id = ?",
+                             (config.get("view_id"),)).fetchone()
+            return row[0] if row else None
         finally:
             db.close()
 
@@ -867,15 +881,21 @@ class LocalSlideshow:
                     later = [i for i in photos if last is None or i > last]
                     pick = later[0] if later else next(iter(photos))
                 photo = photos[pick]
-                frames = self.frames()
-                if not frames:
+                frames, to_ha = self.frames(), self.to_home_assistant()
+                if not frames and not to_ha:
                     raise MeuralError("No Canvas addresses are set.")
                 jpeg = prepare_jpeg(self.photo_file(photo), LOCAL_MAX_EDGE)
-                shown, asleep, errors = show_on_frames(frames, jpeg, skip_sleeping=True)
+                shown, asleep, errors = (show_on_frames(frames, jpeg, skip_sleeping=True)
+                                         if frames else ([], [], []))
                 if stop.is_set():
                     break
                 last = pick
-                if shown:
+                if to_ha:
+                    self.image = jpeg
+                    self.shown = {"id": photo["id"], "title": photo["title"],
+                                  "caption": photo["caption"], "album": photo["album"],
+                                  "view": self._view_title(config), "shown_at": _now()}
+                if shown or to_ha:
                     state.update(current={"id": photo["id"], "title": photo["title"]}, sent_at=_now())
                 state["note"] = (f"Asleep, so skipped: {', '.join(asleep)}." if asleep else None)
                 state["error"] = " ".join(errors) or None
