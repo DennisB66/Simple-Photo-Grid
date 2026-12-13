@@ -145,6 +145,21 @@
             <input type="hidden" name="next" value="{{ here }}">
             <input name="title" value="{{ p.title }}" placeholder="Title" maxlength="200">
             <textarea name="caption" rows="2" placeholder="Caption" maxlength="2000">{{ p.caption }}</textarea>
+            {% set mine = p.keywords.split(',')|map('trim')|select|map('lower')|list %}
+            <details class="kw-pick">
+              <summary title="Keywords: Sort by Keyword groups photos under each of them">
+                <span class="kw-summary {{ 'muted' if not mine }}">{{ p.keywords or 'No keywords' }}</span></summary>
+              <div class="kw-panel">
+                <input type="search" class="kw-find" placeholder="Find or add a keyword…" aria-label="Find or add a keyword" maxlength="50">
+                <div class="kw-options">
+                  {% for k in all_keywords %}
+                    <label class="check"><input type="checkbox" name="keywords" value="{{ k }}" {{ 'checked' if k.lower() in mine }}> {{ k }}</label>
+                  {% endfor %}
+                </div>
+                <button type="button" class="kw-add secondary" hidden></button>
+                <small class="muted kw-hint">Tick keywords, or type a new one and press Enter. Then click Save.</small>
+              </div>
+            </details>
             {% if albums|length > 1 %}
               <div class="move-to">
                 <select name="move_to" aria-label="Move to album">

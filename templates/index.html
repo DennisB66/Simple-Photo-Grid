@@ -1,6 +1,7 @@
 {% extends "base.html" %}
-{% block title %}{% if album %}{{ album.title }} · {% endif %}{{ site_title }}{% endblock %}
+{% block title %}{% if album %}{{ album.title }} · {% elif view %}{{ view.title }} · {% endif %}{{ site_title }}{% endblock %}
 {% block content %}
+  {% from "_sort.html" import sort_bar with context %}
   {% if album %}
     <header class="page-head">
       <p class="crumb"><a href="{{ url_for('albums') }}">Albums</a></p>
@@ -9,11 +10,32 @@
       <p class="muted">{{ photos|length }} photo{{ '' if photos|length == 1 else 's' }}
         {% if is_admin %} · <a href="{{ url_for('admin', album=album.id) }}">Manage this album</a>{% endif %}</p>
     </header>
+  {% elif view %}
+    <header class="page-head">
+      <p class="crumb"><a href="{{ url_for('meural_slideshow') }}#views">Views</a></p>
+      <h1>{{ view.title }}</h1>
+      <p class="muted">{{ photos|length }} photo{{ '' if photos|length == 1 else 's' }}{{ ', drafts included' if view.include_drafts }}
+        {% if in_albums %} · from {% for a in in_albums %}<a href="{{ url_for('album_page', album_id=a.id) }}">{{ a.title }}</a>{{ ', ' if not loop.last }}{% endfor %}{% endif %}
+        · <a href="{{ url_for('meural_slideshow') }}#view-{{ view.id }}">Edit this view</a></p>
+    </header>
   {% endif %}
 
   {% if photos %}
+    {% call sort_bar(sort, keyword=keyword) %}
+      {% if keywords %}
+        <span class="muted sort-bar-sep">Keyword</span>
+        {% for k in keywords %}
+          {% set on = keyword and keyword.lower() == k.lower() %}
+          <a class="chip {{ 'active' if on }}" href="{{ page_url(keyword=None if on else k) }}"
+             title="{{ 'Show all photos' if on else 'Show only photos with this keyword' }}">{{ k }}</a>
+        {% endfor %}
+      {% endif %}
+    {% endcall %}
+  {% endif %}
+  {% for heading, group in groups %}
+    {% if heading %}<h2 class="sort-group">{{ heading }}</h2>{% endif %}
     <ul class="grid">
-      {% for p in photos %}
+      {% for p in group %}
         <li class="{{ '' if p.published else 'draft' }}">
           <a href="{{ url_for('photo_page', photo_id=p.id) }}"
              data-full="{{ url_for('image', kind='full', name=p.filename) }}"
@@ -26,10 +48,15 @@
     </ul>
   {% else %}
     <div class="empty">
-      <p>{{ 'This album is empty.' if album else 'No photos published yet.' }}</p>
-      {% if is_admin %}<p><a class="button" href="{{ url_for('admin', album=album.id) if album else url_for('admin') }}">Upload some</a></p>{% endif %}
+      {% if keyword %}
+        <p>No photos with the keyword “{{ keyword }}”.</p>
+        <p><a class="button" href="{{ page_url(keyword=None) }}">Show all photos</a></p>
+      {% else %}
+      <p>{{ 'This album is empty.' if album else 'This view has no photos.' if view else 'No photos published yet.' }}</p>
+      {% if is_admin and not view %}<p><a class="button" href="{{ url_for('admin', album=album.id) if album else url_for('admin') }}">Upload some</a></p>{% endif %}
+      {% endif %}
     </div>
-  {% endif %}
+  {% endfor %}
 
   <div class="lightbox" id="lightbox" hidden>
     <button class="lb-close" aria-label="Close">&times;</button>

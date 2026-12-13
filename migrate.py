@@ -58,8 +58,30 @@ def _add_missing_columns(db):
     """Columns added to tables that an earlier version already created."""
     if "folder" not in _columns(db, "albums"):  # album folders, v0.7
         db.execute("ALTER TABLE albums ADD COLUMN folder TEXT")
+    if "keywords" not in _columns(db, "photos"):  # photo keywords, v0.8.2
+        db.execute("ALTER TABLE photos ADD COLUMN keywords TEXT NOT NULL DEFAULT ''")
+    if "keywords" in _columns(db, "albums"):  # a test build had album keywords instead
+        _album_keywords_to_photos(db)
     if "on_meural" not in _columns(db, "publish_views"):
         db.execute("ALTER TABLE publish_views ADD COLUMN on_meural INTEGER NOT NULL DEFAULT 1")
+
+
+def _album_keywords_to_photos(db):
+    """Album keywords (a test build before v0.8.2) become keywords of each of the album's photos."""
+    for album_id, album_kw in db.execute("SELECT id, keywords FROM albums WHERE keywords != ''").fetchall():
+        for photo_id, photo_kw in db.execute(
+                "SELECT p.id, p.keywords FROM photos p JOIN photo_albums pa ON pa.photo_id = p.id "
+                "WHERE pa.album_id = ?", (album_id,)).fetchall():
+            merged = {}
+            for k in f"{photo_kw},{album_kw}".split(","):
+                k = " ".join(k.split())
+                if k:
+                    merged.setdefault(k.lower(), k)
+            db.execute("UPDATE photos SET keywords = ? WHERE id = ?", (", ".join(merged.values()), photo_id))
+    try:
+        db.execute("ALTER TABLE albums DROP COLUMN keywords")
+    except sqlite3.OperationalError:  # SQLite before 3.35: keep the column, emptied
+        db.execute("UPDATE albums SET keywords = ''")
 
 
 def migrate_meural_modes(db):

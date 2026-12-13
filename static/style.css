@@ -116,6 +116,24 @@ progress { width: 100%; }
 .admin-list form { flex: 1; display: flex; flex-direction: column; gap: .4rem; min-width: 0; }
 .admin-list input, .admin-list textarea { padding: .35rem .5rem; font-size: .9rem; }
 .actions { display: flex; gap: .4rem; flex-wrap: wrap; }
+/* keyword lookup list in a photo card (admin.js) */
+.kw-pick { position: relative; }
+.kw-pick summary { list-style: none; cursor: pointer; border: 1px solid var(--line); border-radius: 6px;
+                   padding: .35rem 1.6rem .35rem .5rem; font-size: .9rem; position: relative;
+                   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kw-pick summary::-webkit-details-marker { display: none; }
+.kw-pick summary::after { content: "▾"; position: absolute; right: .55rem; color: var(--muted); }
+.kw-pick[open] summary { border-color: var(--accent); }
+.kw-summary.changed::after { content: " · not saved"; color: var(--danger); font-size: .8rem; }
+.kw-panel { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); background: var(--card);
+            border: 1px solid var(--line); border-radius: 6px; padding: .5rem;
+            box-shadow: 0 6px 20px rgba(0, 0, 0, .18); display: flex; flex-direction: column; gap: .4rem; }
+.kw-options { max-height: 13rem; overflow-y: auto; display: flex; flex-direction: column; gap: .1rem; }
+.kw-options:empty { display: none; }
+.kw-options label { margin: 0; font-size: .9rem; padding: .1rem .2rem; border-radius: 4px; }
+.kw-options label:hover { background: var(--bg); }
+.kw-add { align-self: flex-start; font-size: .85rem; }
+.kw-hint { font-size: .78rem; }
 .badge.cover { left: auto; right: 4px; background: var(--accent); }
 
 /* albums */
@@ -133,6 +151,14 @@ progress { width: 100%; }
 .album-grid a:hover img { transform: scale(1.03); }
 .album-grid .muted { font-size: .85rem; }
 .album-tags a { margin-left: .4rem; }
+.sort-bar { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-bottom: 1.25rem; }
+.sort-bar-sep { margin-left: .8rem; }
+.sort-dir { display: flex; gap: .4rem; margin-left: .8rem; }
+.sort-group { font-size: 1.1rem; margin: 1.5rem 0 .75rem; }
+.sort-group:first-child, .sort-bar + .sort-group { margin-top: 0; }
+.album-keywords { display: flex; flex-wrap: wrap; gap: .2rem .6rem; font-size: .8rem; margin-top: .2rem; }
+.album-keywords a { color: var(--muted); }
+.album-keywords a::before { content: "#"; }
 
 .album-bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .chip { padding: .3rem .75rem; border: 1px solid var(--line); border-radius: 999px; color: var(--fg);

@@ -1,0 +1,19 @@
+{# The "Sort by" choice: order and direction. Both are remembered (cookies) for every page
+   that has one; each order keeps its own direction. #}
+{% macro sort_bar(sort, note=None) %}
+  <div class="sort-bar">
+    <span class="muted">Sort by:</span>
+    {% for key, label in sorts.items() %}
+      <a class="chip {{ 'active' if sort.key == key }}" href="{{ sort_url(key, **kwargs) }}"
+         {% if key == 'keyword' and note %}title="{{ note }}"{% endif %}>{{ label }}</a>
+    {% endfor %}
+    {% set dated = sort.key == 'date' %}
+    <span class="sort-dir">
+      <a class="chip {{ 'active' if not sort.desc }}" href="{{ sort_url(sort.key, False, **kwargs) }}"
+         title="{{ 'Oldest first' if dated else 'A to Z' }}">&uarr; Ascending</a>
+      <a class="chip {{ 'active' if sort.desc }}" href="{{ sort_url(sort.key, True, **kwargs) }}"
+         title="{{ 'Newest first' if dated else 'Z to A' }}">&darr; Descending</a>
+    </span>
+    {{ caller() if caller }}
+  </div>
+{% endmacro %}

@@ -13,6 +13,10 @@
     </a>
     {% if photo.title %}<h1>{{ photo.title }}</h1>{% endif %}
     {% if photo.caption %}<p class="caption">{{ photo.caption }}</p>{% endif %}
+    {% set kws = photo.keywords.split(',')|map('trim')|select|list %}
+    {% if kws %}
+      <p class="album-keywords">{% for k in kws %}<a href="{{ url_for('index', keyword=k) }}">{{ k }}</a>{% endfor %}</p>
+    {% endif %}
     {% if in_albums %}
       <p class="album-tags">In:
         {% for a in in_albums %}<a href="{{ url_for('album_page', album_id=a.id) }}">{{ a.title }}</a>{% endfor %}

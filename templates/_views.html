@@ -36,8 +36,14 @@
     {% endif %}
     {% if device_error %}<p class="flash error">Couldn't load your Canvas frames: {{ device_error }}</p>{% endif %}
 
+    {% if views %}
+      {% from "_sort.html" import sort_bar with context %}
+      {{ sort_bar(sort, note="Grouped under the keywords of the photos in each view", _anchor="views") }}
+    {% endif %}
+    {% for heading, group in view_groups %}
+    {% if heading %}<h2 class="sort-group">{{ heading }}</h2>{% endif %}
     <ul class="view-list">
-      {% for v in views %}
+      {% for v in group %}
         {% set chosen = v.devices.split(',') if v.devices else [] %}
         {% set total, published = v.photo_count, v.published_count %}
         <li id="view-{{ v.id }}" class="meural-album {{ 'linked' if v.last_sync }}">
@@ -59,6 +65,7 @@
             <label class="check small"><input type="checkbox" name="include_drafts" value="1" {{ 'checked' if v.include_drafts }}> Include drafts</label>
             <div class="actions">
               <button name="action" value="save">Save view</button>
+              <a class="button" href="{{ url_for('view_page', view_id=v.id) }}">View photos</a>
               <button name="action" value="delete" class="danger" {{ 'disabled' if sync.running }}
                       onclick="return confirm('Delete this view? Its Meural playlist is deleted, along with the photos no other view uses, and a slideshow of it stops. The albums and photos themselves stay.')">Delete view</button>
             </div>
@@ -66,6 +73,7 @@
         </li>
       {% endfor %}
     </ul>
+    {% endfor %}
     {% if views and connected and cloud_on %}
       <form method="post" action="{{ url_for('meural_sync_all') }}" class="actions sync-all">
         <input type="hidden" name="csrf" value="{{ csrf_token() }}">

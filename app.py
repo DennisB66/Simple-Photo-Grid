@@ -1,5 +1,6 @@
 """Simple Photo Grid - a small self-hosted server to upload photos and publish them."""
 
+import collections
 import filecmp
 import io
 import json
@@ -30,7 +31,7 @@ import meural
 import migrate
 import updater
 
-APP_VERSION = "0.8.1"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.8.2"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -114,7 +115,8 @@ def init_db():
                 height      INTEGER,
                 published   INTEGER NOT NULL DEFAULT 0,
                 created_at  TEXT NOT NULL,
-                published_at TEXT
+                published_at TEXT,
+                keywords    TEXT NOT NULL DEFAULT ''  -- comma-separated, see parse_keywords
             );
             CREATE TABLE IF NOT EXISTS settings (
                 key   TEXT PRIMARY KEY,
@@ -199,6 +201,8 @@ ALBUM_SUMMARY_SQL = """
     SELECT a.*,
            COUNT(p.id) AS photo_count,
            SUM(p.published) AS published_count,
+           MAX(CASE WHEN p.published = 1 OR :admin THEN p.created_at END) AS latest_at,
+           GROUP_CONCAT(CASE WHEN p.published = 1 OR :admin THEN p.keywords END) AS photo_keywords,
            COALESCE(
              (SELECT c.filename FROM photos c WHERE c.id = a.cover_photo_id
                 AND (c.published = 1 OR :admin)),
@@ -220,6 +224,159 @@ def album_summaries(admin=False):
                             {"admin": int(admin)}).fetchall()
     rows = [r for r in rows if r["folder"] != ROOT_FOLDER or r["photo_count"]]
     return rows if admin else [r for r in rows if r["published_count"]]
+
+
+def parse_keywords(text):
+    """Keywords as stored (comma-separated): trimmed, without doubles (case ignored). A photo
+    has its own; an album has those of its photos, a view those of its albums' photos."""
+    out, seen = [], set()
+    for k in (text or "").split(","):
+        k = " ".join(k.split())[:50]
+        if k and k.lower() not in seen:
+            seen.add(k.lower())
+            out.append(k)
+    return out
+
+
+def keywords_from_form():
+    """A photo's keywords from its card (the ticked ones, each may hold commas): at most 30."""
+    return ", ".join(parse_keywords(",".join(request.form.getlist("keywords")))[:30])
+
+
+SORTS = {"name": "Name", "date": "Date", "keyword": "Keyword"}
+SORT_COOKIE, SORT_DIR_COOKIE = "sort", "sort_dir"
+# Each order's own direction until one is chosen: names and keywords A-Z, dates newest first.
+SORT_DESC = {"name": False, "date": True, "keyword": False}
+NO_KEYWORD = "<no keyword>"  # heading of the items without keywords
+Sort = collections.namedtuple("Sort", "key desc")
+
+
+def remembered_dirs():
+    """The direction chosen for each order: {order: desc}, from "name:asc,date:desc"."""
+    out = dict(SORT_DESC)
+    for part in request.cookies.get(SORT_DIR_COOKIE, "").split(","):
+        key, _, d = part.partition(":")
+        if key in SORTS and d in ("asc", "desc"):
+            out[key] = d == "desc"
+    return out
+
+
+def chosen_sort(default="name"):
+    """The sort order and direction for a page with a Sort by choice. A choice in the link
+    (?sort=, ?dir=asc|desc) is remembered in cookies (see remember_sort) and used on every
+    such page after that; before any choice, each page has its own default order. Each
+    order keeps its own direction, so Date stays newest first when Name is set to Z-A."""
+    key = request.args.get("sort")
+    if key in SORTS:
+        g.remember_sort = key
+    else:
+        key = request.cookies.get(SORT_COOKIE)
+        key = key if key in SORTS else default
+    dirs = remembered_dirs()
+    d = request.args.get("dir")
+    if d in ("asc", "desc") and dirs[key] != (d == "desc"):
+        dirs[key] = d == "desc"
+        g.remember_dirs = dirs
+    return Sort(key, dirs[key])
+
+
+@app.after_request
+def remember_sort(response):
+    sort, dirs = g.pop("remember_sort", None), g.pop("remember_dirs", None)
+    keep = dict(max_age=365 * 24 * 3600, samesite="Lax", httponly=True, secure=request.is_secure)
+    if sort and sort != request.cookies.get(SORT_COOKIE):
+        response.set_cookie(SORT_COOKIE, sort, **keep)
+    if dirs:
+        response.set_cookie(SORT_DIR_COOKIE, ",".join(
+            f"{k}:{'desc' if v else 'asc'}" for k, v in dirs.items()), **keep)
+    return response
+
+
+def page_url(**args):
+    """This page's link with other arguments (keeping the rest; None drops one)."""
+    args = {**(request.view_args or {}), **request.args.to_dict(), **args}
+    args.pop("sort", None), args.pop("dir", None)  # the sort is remembered
+    return url_for(request.endpoint, **{k: v for k, v in args.items() if v is not None})
+
+
+def sort_url(key, desc=None, **args):
+    """This page's link with another sort order or direction (keeping its other arguments).
+    Without a direction, the order's remembered one."""
+    args = {**(request.view_args or {}), **{k: v for k, v in args.items() if v}, "sort": key}
+    if desc is not None:
+        args["dir"] = "desc" if desc else "asc"
+    return url_for(request.endpoint, **args)
+
+
+app.jinja_env.globals.update(sorts=SORTS, sort_url=sort_url, page_url=page_url)
+
+
+def sort_groups(items, sort, name, date, keywords):
+    """Items sorted (a Sort) by name, date or keyword: grouped under each of their keywords
+    (NO_KEYWORD last), so an item with two keywords shows twice. Ascending is A-Z or
+    oldest first; descending the other way round. name, date and keywords are functions
+    of an item. Returns [(heading or None, items)], empty without items."""
+    items = sorted(items, key=lambda i: name(i).lower(), reverse=sort.desc)
+    if not items:
+        return []
+    if sort.key == "date":
+        return [(None, sorted(items, key=lambda i: date(i) or "", reverse=sort.desc))]
+    if sort.key != "keyword":
+        return [(None, items)]
+    groups = {}
+    for i in items:  # "" (never a keyword) holds those without, so a keyword can't mix in
+        for k in keywords(i) or [None]:
+            groups.setdefault(k.lower() if k else "", (k or NO_KEYWORD, []))[1].append(i)
+    keys = sorted((k for k in groups if k), reverse=sort.desc)
+    keys += [""] if "" in groups else []
+    return [groups[k] for k in keys]
+
+
+def sorted_albums(albums, sort, keyword=None):
+    """The Albums page. Date is the album's newest photo (or when it was made, if it has
+    none); with a keyword, only the albums that have it."""
+    albums = [dict(a, keyword_list=parse_keywords(a["photo_keywords"])) for a in albums]
+    if keyword:
+        albums = [a for a in albums if keyword.lower() in (k.lower() for k in a["keyword_list"])]
+    groups = sort_groups(albums, sort, lambda a: a["title"], lambda a: a["latest_at"] or a["created_at"],
+                         lambda a: a["keyword_list"])
+    return only_keyword_group(groups, sort, keyword)
+
+
+# Photos with their album (pa.album_id; each photo is in one album).
+PHOTOS_SQL = "SELECT p.* FROM photos p LEFT JOIN photo_albums pa ON pa.photo_id = p.id"
+
+
+def sorted_photos(photos, sort, keyword=None):
+    """Photos by title (or file name), date (published, or uploaded for a draft) or their
+    keywords; with a keyword, only the photos that have it."""
+    if keyword:
+        photos = [p for p in photos if keyword.lower() in (k.lower() for k in parse_keywords(p["keywords"]))]
+    groups = sort_groups(photos, sort, lambda p: p["title"] or p["original_name"] or p["filename"],
+                         lambda p: p["published_at"] or p["created_at"],
+                         lambda p: parse_keywords(p["keywords"]))
+    return only_keyword_group(groups, sort, keyword)
+
+
+def only_keyword_group(groups, sort, keyword):
+    """Filtered on a keyword and sorted by keyword: just the group of that keyword (the
+    items have others too)."""
+    if keyword and sort.key == "keyword":
+        groups = [(h, items) for h, items in groups if h.lower() == keyword.lower()]
+    return groups
+
+
+def all_keywords(texts):
+    """Every keyword in these stored keyword lists, A-Z."""
+    found = {}
+    for text in texts:
+        for k in parse_keywords(text):
+            found.setdefault(k.lower(), k)
+    return sorted(found.values(), key=str.lower)
+
+
+def keyword_arg():
+    return " ".join(request.args.get("keyword", "").split()) or None
 
 
 def album_from_form(field="album_id"):
@@ -417,15 +574,22 @@ def logout():
 
 @app.route("/")
 def index():
-    photos = get_db().execute(
-        "SELECT * FROM photos WHERE published = 1 "
-        "ORDER BY published_at DESC, id DESC").fetchall()
-    return render_template("index.html", photos=photos)
+    photos = get_db().execute(PHOTOS_SQL + " WHERE p.published = 1 "
+                              "ORDER BY p.published_at DESC, p.id DESC").fetchall()
+    sort, keyword = chosen_sort("date"), keyword_arg()
+    return render_template("index.html", photos=photos, sort=sort, keyword=keyword,
+                           keywords=all_keywords(p["keywords"] for p in photos),
+                           groups=sorted_photos(photos, sort, keyword))
 
 
 @app.route("/albums")
 def albums():
-    return render_template("albums.html", albums=album_summaries(admin=is_admin()))
+    all_albums = album_summaries(admin=is_admin())
+    sort = chosen_sort("name")
+    keyword = keyword_arg()
+    return render_template("albums.html", groups=sorted_albums(all_albums, sort, keyword),
+                           any_albums=bool(all_albums), sort=sort,
+                           keyword=keyword, keywords=all_keywords(a["photo_keywords"] for a in all_albums))
 
 
 @app.route("/a/<int:album_id>")
@@ -435,12 +599,14 @@ def album_page(album_id):
     if album is None:
         abort(404)
     photos = db.execute(
-        "SELECT p.* FROM photos p JOIN photo_albums pa ON pa.photo_id = p.id "
-        "WHERE pa.album_id = ? AND (p.published = 1 OR ?) "
+        PHOTOS_SQL + " WHERE pa.album_id = ? AND (p.published = 1 OR ?) "
         "ORDER BY p.published_at DESC, p.id DESC", (album_id, int(is_admin()))).fetchall()
     if not photos and not is_admin():
         abort(404)  # empty or all-draft albums stay private
-    return render_template("index.html", photos=photos, album=album)
+    sort, keyword = chosen_sort("date"), keyword_arg()
+    return render_template("index.html", photos=photos, album=album, sort=sort, keyword=keyword,
+                           keywords=all_keywords(p["keywords"] for p in photos),
+                           groups=sorted_photos(photos, sort, keyword))
 
 
 @app.route("/p/<int:photo_id>")
@@ -520,6 +686,8 @@ def admin():
         meural_view = db.execute("SELECT * FROM publish_views WHERE id = ?",
                                  (view_id,)).fetchone() if view_id else None
     return render_template("admin.html", photos=photos, albums=all_albums, album=album,
+                           all_keywords=all_keywords(r[0] for r in db.execute(
+                               "SELECT keywords FROM photos WHERE keywords != ''")),
                            album_synced=album_synced(db, album_id), cloud_on=cloud_mode(),
                            album_folder=ORIGINALS_DIR / album["folder"] if album["folder"] is not None else None,
                            photos_in_env=bool(os.environ.get("PHOTO_GRID_PHOTOS")),
@@ -1358,9 +1526,9 @@ def update_photo(photo_id):
     action = request.form.get("action")
     if action in ("save", "publish", "unpublish") and "title" in request.form:
         # Keep edits made in the card even when Publish/Unpublish is clicked.
-        db.execute("UPDATE photos SET title = ?, caption = ? WHERE id = ?",
+        db.execute("UPDATE photos SET title = ?, caption = ?, keywords = ? WHERE id = ?",
                    (request.form.get("title", "")[:200],
-                    request.form.get("caption", "")[:2000], photo_id))
+                    request.form.get("caption", "")[:2000], keywords_from_form(), photo_id))
     if action == "save":
         flash("Saved.", "ok")
     elif action == "canvas":
@@ -2214,9 +2382,46 @@ def update_canvas_frames(addresses):
 @app.route("/admin/slideshow")
 @login_required
 def meural_slideshow():
+    context = views_context(get_db())
+    keywords = {}  # a view has the keywords of the photos it shows
+    for r in get_db().execute(
+            "SELECT v.id, p.keywords FROM publish_views v "
+            "JOIN publish_view_albums va ON va.view_id = v.id "
+            "JOIN photo_albums pa ON pa.album_id = va.album_id JOIN photos p ON p.id = pa.photo_id "
+            "WHERE p.keywords != '' AND (p.published = 1 OR v.include_drafts)"):
+        keywords.setdefault(r[0], []).append(r[1])
+    for v in context["views"]:
+        v["keywords"] = all_keywords(keywords.get(v["id"], []))
+    sort = chosen_sort("name")
     return render_template("slideshow.html", frames=canvas_frames(get_db()),
                            slideshow=CANVAS_SLIDESHOW.state, intervals=SLIDESHOW_INTERVALS,
-                           **views_context(get_db()))
+                           sort=sort, view_groups=sort_groups(
+                               context["views"], sort, lambda v: v["title"],
+                               lambda v: v["created_at"], lambda v: v["keywords"]),
+                           **context)
+
+
+@app.route("/admin/views/<int:view_id>")
+@login_required
+def view_page(view_id):
+    """The photos of a view: those of its albums, as the slideshow and Meural get them
+    (drafts only if the view includes them)."""
+    db = get_db()
+    view = db.execute("SELECT * FROM publish_views WHERE id = ?", (view_id,)).fetchone()
+    if view is None:
+        abort(404)
+    photos = db.execute(
+        PHOTOS_SQL + " JOIN publish_view_albums va ON va.album_id = pa.album_id "
+        "WHERE va.view_id = ? AND (p.published = 1 OR ?) "
+        "ORDER BY p.published_at DESC, p.id DESC", (view_id, view["include_drafts"])).fetchall()
+    in_albums = db.execute(
+        "SELECT a.id, a.title FROM albums a JOIN publish_view_albums va ON va.album_id = a.id "
+        "WHERE va.view_id = ? ORDER BY a.title COLLATE NOCASE", (view_id,)).fetchall()
+    sort, keyword = chosen_sort("date"), keyword_arg()
+    return render_template("index.html", photos=photos, view=view, in_albums=in_albums,
+                           sort=sort, keyword=keyword,
+                           keywords=all_keywords(p["keywords"] for p in photos),
+                           groups=sorted_photos(photos, sort, keyword))
 
 
 @app.route("/admin/meural/local/slideshow", methods=["POST"])

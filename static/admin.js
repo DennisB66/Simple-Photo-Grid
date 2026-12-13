@@ -68,3 +68,77 @@
     else { btn.disabled = false; btn.textContent = `${failed} failed — reload to see the rest`; files = []; }
   });
 })();
+
+// Keyword lookup list in each photo card: tick keywords, type to filter, Enter (or the
+// Add button) adds a new one, ticked. A new keyword is offered in the other cards too.
+(() => {
+  const picks = [...document.querySelectorAll(".kw-pick")];
+  if (!picks.length) return;
+  const norm = s => s.trim().replace(/\s+/g, " ");
+
+  function option(value, checked) {
+    const label = document.createElement("label");
+    label.className = "check";
+    const box = document.createElement("input");
+    Object.assign(box, { type: "checkbox", name: "keywords", value, checked });
+    label.append(box, " " + value);
+    return label;
+  }
+  const boxes = pick => [...pick.querySelectorAll(".kw-options input[type=checkbox]")];
+  const find = (pick, word) => boxes(pick).find(b => b.value.toLowerCase() === word.toLowerCase());
+
+  function summarize(pick) {
+    const span = pick.querySelector(".kw-summary");
+    const on = boxes(pick).filter(b => b.checked).map(b => b.value);
+    span.textContent = on.length ? on.join(", ") : "No keywords";
+    span.classList.toggle("muted", !on.length);
+    span.classList.toggle("changed", on.join(",") !== pick.dataset.saved);
+  }
+
+  function filter(pick) {
+    const q = norm(pick.querySelector(".kw-find").value).toLowerCase();
+    boxes(pick).forEach(b => { b.parentElement.hidden = q && !b.value.toLowerCase().includes(q); });
+    const add = pick.querySelector(".kw-add");
+    const words = q.split(",").map(norm).filter(Boolean);
+    add.hidden = !words.length || words.every(w => find(pick, w));
+    add.textContent = `Add “${words.join(", ")}”`;
+  }
+
+  function addTyped(pick) {
+    const input = pick.querySelector(".kw-find");
+    for (const word of input.value.split(",").map(norm).filter(Boolean).map(w => w.slice(0, 50))) {
+      const own = find(pick, word);
+      if (own) { own.checked = true; continue; }
+      pick.querySelector(".kw-options").append(option(word, true));
+      for (const other of picks) {  // offer it in the other cards, unticked
+        if (other !== pick && !find(other, word)) other.querySelector(".kw-options").append(option(word, false));
+      }
+    }
+    input.value = "";
+    filter(pick);
+    summarize(pick);
+  }
+
+  for (const pick of picks) {
+    pick.dataset.saved = boxes(pick).filter(b => b.checked).map(b => b.value).join(",");
+    const input = pick.querySelector(".kw-find");
+    pick.addEventListener("toggle", () => { if (pick.open) input.focus(); });
+    pick.querySelector(".kw-options").addEventListener("change", () => summarize(pick));
+    input.addEventListener("input", () => filter(pick));
+    input.addEventListener("keydown", e => {
+      if (e.key === "Enter") {  // not the form's submit
+        e.preventDefault();
+        const visible = boxes(pick).filter(b => !b.parentElement.hidden);
+        const word = norm(input.value);
+        if (word && !word.includes(",") && find(pick, word)) { find(pick, word).checked = true; input.value = ""; filter(pick); summarize(pick); }
+        else if (word) addTyped(pick);
+        else if (visible.length === 1) { visible[0].checked = !visible[0].checked; summarize(pick); }
+      } else if (e.key === "Escape") { pick.open = false; pick.querySelector("summary").focus(); }
+    });
+    pick.querySelector(".kw-add").addEventListener("click", () => addTyped(pick));
+  }
+  // A click outside closes the open list.
+  document.addEventListener("click", e => {
+    for (const pick of picks) if (pick.open && !pick.contains(e.target)) pick.open = false;
+  });
+})();

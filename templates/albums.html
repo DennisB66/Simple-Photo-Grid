@@ -1,7 +1,21 @@
 {% extends "base.html" %}
 {% block title %}Albums · {{ site_title }}{% endblock %}
 {% block content %}
-  {% if albums %}
+  {% from "_sort.html" import sort_bar with context %}
+  {% if any_albums %}
+    {% call sort_bar(sort, keyword=keyword) %}
+      {% if keywords %}
+        <span class="muted sort-bar-sep">Keyword</span>
+        {% for k in keywords %}
+          {% set on = keyword and keyword.lower() == k.lower() %}
+          <a class="chip {{ 'active' if on }}" href="{{ url_for('albums', keyword=None if on else k) }}"
+             title="{{ 'Show all albums' if on else 'Show only albums with photos with this keyword' }}">{{ k }}</a>
+        {% endfor %}
+      {% endif %}
+    {% endcall %}
+  {% endif %}
+  {% for heading, albums in groups %}
+    {% if heading %}<h2 class="sort-group">{{ heading }}</h2>{% endif %}
     <ul class="album-grid">
       {% for a in albums %}
         <li>
@@ -17,13 +31,24 @@
               {% else %}{{ a.published_count }} photo{{ '' if a.published_count == 1 else 's' }}{% endif %}
             </span>
           </a>
+          {% if a.keyword_list %}
+            <span class="album-keywords">
+              {% for k in a.keyword_list[:8] %}<a href="{{ url_for('albums', keyword=k) }}">{{ k }}</a>{% endfor %}
+              {% if a.keyword_list|length > 8 %}<span class="muted">+{{ a.keyword_list|length - 8 }} more</span>{% endif %}
+            </span>
+          {% endif %}
         </li>
       {% endfor %}
     </ul>
   {% else %}
     <div class="empty">
-      <p>No albums yet.</p>
-      {% if is_admin %}<p><a class="button" href="{{ url_for('admin') }}#albums">Create one</a></p>{% endif %}
+      {% if keyword %}
+        <p>No albums with the keyword “{{ keyword }}”.</p>
+        <p><a class="button" href="{{ url_for('albums') }}">Show all albums</a></p>
+      {% else %}
+        <p>No albums yet.</p>
+        {% if is_admin %}<p><a class="button" href="{{ url_for('admin') }}#albums">Create one</a></p>{% endif %}
+      {% endif %}
     </div>
-  {% endif %}
+  {% endfor %}
 {% endblock %}
