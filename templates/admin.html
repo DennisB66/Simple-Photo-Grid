@@ -136,7 +136,7 @@
       {% for p in photos %}
         <li id="photo-{{ p.id }}" class="{{ 'is-published' if p.published else 'is-draft' }}">
           <a href="{{ url_for('photo_page', photo_id=p.id) }}" class="thumb">
-            <img src="{{ url_for('image', kind='thumb', name=p.filename) }}" alt="" loading="lazy">
+            <img src="{{ url_for('image', kind='thumb', name=p.filename, v=thumb_v) }}" alt="" loading="lazy">
             <span class="badge">{{ 'Published' if p.published else 'Draft' }}</span>
             {% if album and album.cover_photo_id == p.id %}<span class="badge cover">Cover</span>{% endif %}
           </a>

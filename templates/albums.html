@@ -1,28 +1,16 @@
 {% extends "base.html" %}
 {% block title %}Albums · {{ site_title }}{% endblock %}
 {% block content %}
-  {% from "_sort.html" import sort_bar with context %}
-  {% if any_albums %}
-    {% call sort_bar(sort, keyword=keyword) %}
-      {% if keywords %}
-        <span class="muted sort-bar-sep">Keyword</span>
-        {% for k in keywords %}
-          {% set on = keyword and keyword.lower() == k.lower() %}
-          <a class="chip {{ 'active' if on }}" href="{{ url_for('albums', keyword=None if on else k) }}"
-             title="{{ 'Show all albums' if on else 'Show only albums with photos with this keyword' }}">{{ k }}</a>
-        {% endfor %}
-      {% endif %}
-    {% endcall %}
-  {% endif %}
   {% for heading, albums in groups %}
     {% if heading %}<h2 class="sort-group">{{ heading }}</h2>{% endif %}
     <ul class="album-grid">
       {% for a in albums %}
         <li>
-          <a href="{{ url_for('album_page', album_id=a.id) }}">
+          <a href="{{ url_for('album_page', album_id=a.id) }}"
+             {% if is_admin %}data-manage-url="{{ url_for('admin', album=a.id) }}"{% endif %}>
             <div class="cover">
               {% if a.cover_filename %}
-                <img src="{{ url_for('image', kind='thumb', name=a.cover_filename) }}" alt="" loading="lazy">
+                <img src="{{ url_for('image', kind='thumb', name=a.cover_filename, v=thumb_v) }}" alt="" loading="lazy">
               {% endif %}
             </div>
             <strong>{{ a.title }}</strong>
@@ -52,3 +40,4 @@
     </div>
   {% endfor %}
 {% endblock %}
+{% block scripts %}{% if is_admin %}<script src="{{ url_for('static', filename='album-menu.js') }}"></script>{% endif %}{% endblock %}

@@ -18,6 +18,20 @@
           </label>
         {% endfor %}
       </fieldset>
+      <fieldset class="theme-choices">
+        <legend><strong>Thumbnail area</strong> <small class="muted">· the part of each photo its thumbnail shows</small></legend>
+        <label class="thumb-crop">
+          <input type="number" name="thumb_crop" value="{{ thumb_crop }}" min="{{ crop_min }}" max="100" step="1" required> %
+        </label>
+        <p><small class="muted">A percentage of the photo's width and height, measured around its centre.
+          100% shows the whole photo; 70% leaves out 15% on every side, so the thumbnail zooms in on the
+          middle. The photos themselves don't change. When you change this, all existing thumbnails are
+          made again in the background.</small></p>
+        {% if rebuild.running %}
+          <p class="thumb-rebuild">Remaking thumbnails: {{ rebuild.done }} of {{ rebuild.total or '…' }} done.
+            <a href="{{ url_for('settings_appearance') }}">Refresh</a></p>
+        {% endif %}
+      </fieldset>
       <div class="actions"><button>Save settings</button></div>
     </form>
   </section>

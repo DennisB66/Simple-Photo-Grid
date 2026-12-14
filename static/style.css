@@ -51,6 +51,16 @@ label.check input { width: auto; }
 .flash { padding: .6rem .9rem; border-radius: 6px; margin-bottom: .5rem; border: 1px solid var(--line); }
 .flash.ok { border-left: 4px solid var(--ok); }
 .flash.error { border-left: 4px solid var(--danger); }
+/* an album's page: the messages float at the bottom, over the photos (album-strip.js closes them) */
+body.fixed-layout > .flashes { position: fixed; z-index: 45; left: 50%; bottom: 1.25rem; transform: translateX(-50%);
+                               width: min(36rem, calc(100% - 2rem)); margin: 0; padding: 0;
+                               display: flex; flex-direction: column; gap: .5rem; }
+body.fixed-layout .flash { margin: 0; display: flex; gap: .75rem; align-items: flex-start; background: var(--card);
+                           box-shadow: 0 4px 16px rgb(0 0 0 / .2); transition: opacity .3s ease; }
+body.fixed-layout .flash.fading { opacity: 0; }
+.flash-close { margin-left: auto; background: none; border: 0; padding: 0 .2rem; color: var(--muted);
+               font-size: 1.2rem; line-height: 1; cursor: pointer; }
+.flash-close:hover { color: var(--fg); }
 
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1.25rem 1.5rem; margin-bottom: 2rem; }
 .card h1 { margin-top: 0; font-size: 1.3rem; }
@@ -151,6 +161,75 @@ progress { width: 100%; }
 .album-grid a:hover img { transform: scale(1.03); }
 .album-grid .muted { font-size: .85rem; }
 .album-tags a { margin-left: .4rem; }
+/* an album's page: everything stays in place, only the photos scroll (in .photo-scroll) */
+body.fixed-layout { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+body.fixed-layout > * { flex: none; }
+body.fixed-layout > main { flex: 1; min-height: 0; max-width: none; width: 100%; padding: 0;
+                           display: flex; flex-direction: column; }
+.album-top { flex: none; width: 100%; max-width: 1400px; margin: 0 auto; padding: .75rem 1.25rem 0; }
+.album-top .sort-bar { margin-bottom: .75rem; }
+.album-top .page-head { margin-bottom: .75rem; }
+.photo-scroll { flex: 1; min-height: 0; overflow-y: auto; border-top: 1px solid var(--line); }
+.photo-scroll-inner { max-width: 1400px; margin: 0 auto; padding: 1rem 1.25rem 4rem; }
+.photo-scroll-inner > .sort-group:first-child { margin-top: 0; }
+/* the row of all albums on top of an album's page */
+.album-strip { position: relative; margin: .25rem 0 1rem; }
+.album-strip ul { list-style: none; margin: 0; padding: 0 0 .25rem; display: flex; gap: .75rem;
+                  overflow-x: auto; scroll-behavior: smooth; scrollbar-width: none; }
+.album-strip ul::-webkit-scrollbar { display: none; }
+.album-strip li { flex: 0 0 120px; }
+.album-strip a { display: flex; flex-direction: column; gap: .2rem; color: var(--fg); text-decoration: none; font-size: .8rem; }
+.album-strip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.album-strip .cover { aspect-ratio: 4 / 3; border-radius: 6px; overflow: hidden; background: var(--line);
+                      border: 2px solid transparent; }
+.album-strip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.album-strip .cover { position: relative; }
+.album-strip .count { position: absolute; right: 4px; bottom: 4px; padding: 0 .4rem; border-radius: 999px;
+                      background: rgb(0 0 0 / .6); color: #fff; font-size: .7rem; line-height: 1.5; }
+.album-strip a:hover .cover { border-color: var(--line); }
+.album-strip li.current .cover { border-color: var(--accent); }
+.album-strip li.current span { font-weight: 600; }
+.album-strip button { position: absolute; top: calc(45px - 1rem); z-index: 2; width: 2rem; height: 2rem;
+                      border: 1px solid var(--line); border-radius: 50%; background: var(--card); color: var(--fg);
+                      font-size: 1.3rem; line-height: 1; cursor: pointer; box-shadow: 0 1px 4px rgb(0 0 0 / .2); }
+.album-strip button:hover { border-color: var(--accent); color: var(--accent); }
+.album-strip .strip-prev { left: -.5rem; }
+.album-strip .strip-next { right: -.5rem; }
+.album-strip li.drop-target .cover, .chip.drop-target { border-color: var(--accent); border-style: dashed; }
+.chip.drop-target.drop-remove { border-color: var(--danger); color: var(--danger); text-decoration: line-through; }
+.chip.drop-over.drop-remove { box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 35%, transparent); }
+.album-strip li.drop-over .cover, .chip.drop-over:not(.drop-remove) { border-style: solid; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); }
+.grid li[draggable="true"] { cursor: grab; }
+/* a photo's right-click menu on an album's page */
+.photo-menu, .album-menu { position: fixed; z-index: 50; width: 240px; background: var(--card); border: 1px solid var(--line);
+              border-radius: 8px; box-shadow: 0 6px 24px rgb(0 0 0 / .25); padding: .35rem; font-size: .9rem; }
+.photo-menu form { margin: 0; }
+.photo-menu .pm-item, .album-menu .pm-item { display: block; box-sizing: border-box; text-decoration: none; width: 100%; text-align: left; background: none; border: 0; border-radius: 5px;
+                       padding: .45rem .6rem; color: var(--fg); font: inherit; cursor: pointer; }
+.photo-menu .pm-item:hover:not(:disabled), .album-menu .pm-item:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.photo-menu .pm-item:disabled { color: var(--muted); cursor: default; }
+.photo-menu .pm-keywords { border-top: 1px solid var(--line); margin-top: .3rem; padding: .4rem .6rem .3rem;
+                           display: flex; flex-direction: column; gap: .4rem; }
+.photo-menu .pm-head { margin: 0; color: var(--muted); font-size: .8rem; }
+.photo-menu .pm-list { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: .2rem; }
+.photo-menu .pm-list label { display: flex; gap: .4rem; align-items: center; cursor: pointer; }
+.photo-menu input[type="text"] { width: 100%; box-sizing: border-box; }
+.album-menu { width: auto; min-width: 180px; }
+.grid li.dragging { opacity: .4; }
+.grid li.selected { position: relative; outline: 3px solid var(--accent); outline-offset: -3px; }
+.grid li.selected::after { content: "✓"; position: absolute; top: 6px; left: 6px; width: 1.4rem; height: 1.4rem;
+                           border-radius: 50%; background: var(--accent); color: #fff; font-size: .85rem;
+                           display: grid; place-items: center; pointer-events: none; }
+.select-bar { position: fixed; z-index: 40; left: 50%; bottom: 1.25rem; transform: translateX(-50%);
+              display: flex; gap: .75rem; align-items: center; padding: .45rem .6rem .45rem 1rem;
+              background: var(--card); border: 1px solid var(--line); border-radius: 999px;
+              box-shadow: 0 4px 16px rgb(0 0 0 / .2); font-size: .9rem; }
+.select-bar[hidden] { display: none; }
+.select-bar button { background: none; border: 1px solid var(--line); border-radius: 999px; padding: .2rem .7rem;
+                     color: var(--fg); font: inherit; cursor: pointer; }
+.select-bar button:hover { border-color: var(--accent); color: var(--accent); }
+.drag-count { position: absolute; top: -1000px; padding: .3rem .7rem; border-radius: 999px;
+              background: var(--accent); color: #fff; font: 600 .9rem system-ui, sans-serif; }
 .sort-bar { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-bottom: 1.25rem; }
 .sort-bar-sep { margin-left: .8rem; }
 .sort-dir { display: flex; gap: .4rem; margin-left: .8rem; }
@@ -206,6 +285,9 @@ label.check.small { font-size: .85rem; margin: .5rem 0; }
 .settings h2 { font-size: 1rem; margin: 1rem 0 .25rem; }
 label.switch-row { display: flex; gap: .75rem; align-items: flex-start; }
 label.switch-row input { width: auto; margin-top: .3rem; }
+.thumb-crop { display: flex; gap: .4rem; align-items: center; }
+.thumb-crop input { width: 6rem; }
+.thumb-rebuild { margin: .25rem 0 0; }
 .update-box { margin: 1rem 0; padding: .75rem 1rem; border: 1px solid var(--accent); border-radius: 8px; }
 .update-box p { margin: 0 0 .5rem; }
 details.menu { position: relative; }

@@ -31,7 +31,7 @@ import meural
 import migrate
 import updater
 
-APP_VERSION = "0.8.2"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.9"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -508,6 +508,7 @@ def inject_globals():
     return {"csrf_token": csrf_token, "is_admin": is_admin(),
             "site_title": app.config["SITE_TITLE"],
             "meural_on": is_admin() and meural_enabled(), "theme": site_theme(),
+            "thumb_v": get_setting("thumb_version") or None,
             "views_on": is_admin() and (meural_enabled() or ha_enabled()),
             "meural_local": is_admin() and local_mode(),
             "canvas_on": is_admin() and local_mode() and bool(get_setting("canvas_frames")
@@ -585,11 +586,10 @@ def index():
 @app.route("/albums")
 def albums():
     all_albums = album_summaries(admin=is_admin())
-    sort = chosen_sort("name")
+    sort = Sort("name", False)  # no sort choice: by name, A to Z
     keyword = keyword_arg()
     return render_template("albums.html", groups=sorted_albums(all_albums, sort, keyword),
-                           any_albums=bool(all_albums), sort=sort,
-                           keyword=keyword, keywords=all_keywords(a["photo_keywords"] for a in all_albums))
+                           sort=sort, keyword=keyword)
 
 
 @app.route("/a/<int:album_id>")
@@ -605,6 +605,7 @@ def album_page(album_id):
         abort(404)  # empty or all-draft albums stay private
     sort, keyword = chosen_sort("date"), keyword_arg()
     return render_template("index.html", photos=photos, album=album, sort=sort, keyword=keyword,
+                           all_albums=album_summaries(admin=is_admin()),
                            keywords=all_keywords(p["keywords"] for p in photos),
                            groups=sorted_photos(photos, sort, keyword))
 
@@ -654,6 +655,7 @@ def image(kind, name):
     else:
         resp = send_from_directory(THUMBS_DIR, thumb_name(photo["filename"]))
     resp.headers["Cache-Control"] = ("public, max-age=86400" if photo["published"]
+                                     and not (kind == "thumb" and THUMB_REBUILD["running"])
                                      else "private, no-store")
     return resp
 
@@ -1423,12 +1425,34 @@ def forget_meural_copy(db, photo_id):
         db.execute("DELETE FROM meural_items WHERE photo_id = ?", (photo_id,))
 
 
-def make_thumbnail(source, dest):
-    """Thumbnail of an image (or image file): upright (EXIF rotation), transparency
-    flattened onto white. Returns the upright image's (width, height)."""
+THUMB_CROP_MIN = 20  # percent: the Thumbnail area setting (Appearance)
+THUMB_REBUILD = {"running": False, "done": 0, "total": 0}  # its background rebuild
+
+
+def thumb_crop():
+    """The part of a photo its thumbnail shows (Settings → Appearance): a percentage of its
+    width and height, around its centre. 100 is the whole photo. Read with a connection of
+    its own, as thumbnails are also made outside a request."""
+    with closing(connect_db()) as db:
+        value = db_setting(db, "thumb_crop")
+    try:
+        return min(max(int(value), THUMB_CROP_MIN), 100)
+    except (TypeError, ValueError):
+        return 100
+
+
+def make_thumbnail(source, dest, crop=None):
+    """Thumbnail of an image (or image file): upright (EXIF rotation), the middle `crop`
+    percent of it (default: the Thumbnail area setting), transparency flattened onto
+    white. Returns the upright image's full (width, height)."""
     img = source if isinstance(source, Image.Image) else Image.open(source)
     thumb = ImageOps.exif_transpose(img)
     size = thumb.size
+    crop = thumb_crop() if crop is None else crop
+    if crop < 100:
+        w, h = max(1, round(size[0] * crop / 100)), max(1, round(size[1] * crop / 100))
+        left, top = (size[0] - w) // 2, (size[1] - h) // 2
+        thumb = thumb.crop((left, top, left + w, top + h))
     thumb.thumbnail(THUMB_SIZE)
     if thumb.mode not in ("RGB", "L"):
         rgba = thumb.convert("RGBA")
@@ -1436,6 +1460,25 @@ def make_thumbnail(source, dest):
         thumb.paste(rgba, mask=rgba.split()[3])
     thumb.save(dest, "JPEG", quality=85, optimize=True)
     return size
+
+
+def rebuild_thumbnails(crop):
+    """Make every photo's thumbnail again, after the Thumbnail area setting changed (in a
+    thread of its own; progress in THUMB_REBUILD). A photo whose original can't be read
+    keeps its old thumbnail."""
+    try:
+        with closing(connect_db()) as db:
+            photos = db.execute("SELECT id, filename FROM photos").fetchall()
+            THUMB_REBUILD.update(done=0, total=len(photos))
+            for photo in photos:
+                try:
+                    with Image.open(photo_file(photo, db)) as img:
+                        make_thumbnail(img, THUMBS_DIR / thumb_name(photo["filename"]), crop)
+                except (OSError, Image.DecompressionBombError) as e:
+                    app.logger.warning("Thumbnail of %s not remade: %s", photo["filename"], e)
+                THUMB_REBUILD["done"] += 1
+    finally:
+        THUMB_REBUILD["running"] = False
 
 
 def save_upload(file_storage, publish, album_id):
@@ -1559,6 +1602,9 @@ def update_photo(photo_id):
         else:
             set_photo_album(photo_id, target)
             flash(f"Moved to “{title}”.", "ok")
+    elif action == "set_keywords":  # the photo's right-click menu (album page)
+        db.execute("UPDATE photos SET keywords = ? WHERE id = ?", (keywords_from_form(), photo_id))
+        flash("Keywords saved.", "ok")
     elif action == "cover":
         album_id = request.form.get("album_id", type=int)
         if not db.execute("SELECT 1 FROM photo_albums WHERE photo_id = ? AND album_id = ?",
@@ -1584,6 +1630,77 @@ def update_photo(photo_id):
     db.commit()
     back = safe_next(url_for("admin"))
     return redirect(back + f"#photo-{photo_id}" if action not in ("delete", "move") else back)
+
+
+def n_photos(n):
+    return f"{n} photo{'' if n == 1 else 's'}"
+
+
+@app.route("/admin/photos", methods=["POST"])
+@login_required
+def update_photos():
+    """Photos dragged (one or a selection) on an album's page and dropped on another album
+    (action "move": into it, with their originals) or on a keyword ("add_keyword" /
+    "remove_keyword")."""
+    db = get_db()
+    ids = list(dict.fromkeys(i for i in request.form.getlist("photo_id", type=int) if i))[:2000]
+    photos = [p for p in (db.execute("SELECT * FROM photos WHERE id = ?", (i,)).fetchone()
+                          for i in ids) if p]
+    if not photos:
+        abort(400)
+    action = request.form.get("action")
+    if action == "move":
+        target = album_from_form("move_to")
+        if target is None:
+            abort(400)
+        title = db.execute("SELECT title FROM albums WHERE id = ?", (target,)).fetchone()["title"]
+        moved, errors = 0, []
+        for photo in photos:
+            try:
+                move_photo_file(db, photo, target)
+            except OSError as e:
+                errors.append(f"{photo['original_name'] or photo['filename']}: {e.strerror or e}")
+                continue
+            set_photo_album(photo["id"], target)
+            db.commit()  # the file has moved: keep the database in step, photo by photo
+            moved += 1
+        if moved:
+            flash(f"{n_photos(moved)} moved to “{title}”.", "ok")
+        for e in errors[:5]:
+            flash(f"Not moved: {e}.", "error")
+        if len(errors) > 5:
+            flash(f"… and {len(errors) - 5} more not moved.", "error")
+    elif action in ("add_keyword", "remove_keyword"):
+        new = parse_keywords(request.form.get("keyword"))[:1]
+        if not new:
+            abort(400)
+        k = new[0]
+        changed = full = 0
+        for photo in photos:
+            have = parse_keywords(photo["keywords"])
+            has = k.lower() in (h.lower() for h in have)
+            if action == "remove_keyword" and has:
+                keep = [h for h in have if h.lower() != k.lower()]
+            elif action == "add_keyword" and not has:
+                if len(have) >= 30:
+                    full += 1
+                    continue
+                keep = have + [k]
+            else:
+                continue
+            db.execute("UPDATE photos SET keywords = ? WHERE id = ?", (", ".join(keep), photo["id"]))
+            changed += 1
+        db.commit()
+        if action == "remove_keyword":
+            flash(f"Keyword “{k}” removed from {n_photos(changed)}.", "ok")
+        else:
+            flash(f"Keyword “{k}” added to {n_photos(changed)}.", "ok")
+        if full:
+            flash(f"Not added to {n_photos(full)}: a photo has at most 30 keywords.", "error")
+    else:
+        abort(400)
+    back = safe_next(url_for("admin"))
+    return redirect(back if action == "move" else back + f"#photo-{photos[0]['id']}")
 
 
 GITHUB_REPO = os.environ.get("PHOTO_GRID_GITHUB_REPO", updater.DEFAULT_REPO)
@@ -1641,14 +1758,28 @@ def admin_settings():
 def settings_appearance():
     if request.method == "POST":
         theme = request.form.get("theme")
-        if theme not in THEMES:
+        crop = request.form.get("thumb_crop", type=int)
+        if theme not in THEMES or crop is None or not THUMB_CROP_MIN <= crop <= 100:
             abort(400)
-        set_setting("theme", theme)
-        flash({"auto": "The site now follows each visitor's light or dark setting.",
-               "light": "The site now always uses the light theme.",
-               "dark": "The site now always uses the dark theme."}[theme], "ok")
+        if theme != site_theme():
+            set_setting("theme", theme)
+            flash({"auto": "The site now follows each visitor's light or dark setting.",
+                   "light": "The site now always uses the light theme.",
+                   "dark": "The site now always uses the dark theme."}[theme], "ok")
+        if crop != thumb_crop():
+            if THUMB_REBUILD["running"]:
+                flash("The thumbnails are still being remade. Try again when that's done.", "error")
+            else:
+                set_setting("thumb_crop", str(crop))
+                set_setting("thumb_version", str(int(time.time())))  # new thumbnail URLs
+                THUMB_REBUILD.update(running=True, done=0, total=0)
+                threading.Thread(target=rebuild_thumbnails, args=(crop,), daemon=True,
+                                 name="rebuild-thumbnails").start()
+                flash(f"Thumbnails now show the middle {crop}% of each photo. "
+                      "The existing ones are being remade.", "ok")
         return redirect(url_for("settings_appearance"))
-    return render_template("settings_appearance.html")
+    return render_template("settings_appearance.html", thumb_crop=thumb_crop(),
+                           rebuild=THUMB_REBUILD, crop_min=THUMB_CROP_MIN)
 
 
 @app.route("/admin/settings/meural", methods=["GET", "POST"])
