@@ -31,7 +31,7 @@ import meural
 import migrate
 import updater
 
-APP_VERSION = "0.9"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.9.1"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -691,8 +691,6 @@ def admin():
                            all_keywords=all_keywords(r[0] for r in db.execute(
                                "SELECT keywords FROM photos WHERE keywords != ''")),
                            album_synced=album_synced(db, album_id), cloud_on=cloud_mode(),
-                           album_folder=ORIGINALS_DIR / album["folder"] if album["folder"] is not None else None,
-                           photos_in_env=bool(os.environ.get("PHOTO_GRID_PHOTOS")),
                            meural_connected=connected, meural_view=meural_view,
                            sync=MEURAL_SYNC.state,
                            google_connected=google_client(db) is not None,
@@ -720,10 +718,13 @@ def create_album():
               "originals folder. Choose another name.", "error")
         return redirect(safe_next(url_for("admin")))
     db = get_db()
+    if db.execute("SELECT 1 FROM albums WHERE title = ? COLLATE NOCASE", (title,)).fetchone():
+        flash(f"There's already an album called “{title}”. Type a new name in Album name, "
+              "then click Create album.", "error")
+        return redirect(safe_next(url_for("admin")))
     folder = free_folder_name(db, title)
     cur = db.execute("INSERT INTO albums (title, description, created_at, folder) "
-                     "VALUES (?, ?, ?, ?)",
-                     (title, request.form.get("description", "").strip()[:2000], now(), folder))
+                     "VALUES (?, ?, ?, ?)", (title, "", now(), folder))
     db.commit()
     try:
         (ORIGINALS_DIR / folder).mkdir(exist_ok=True)

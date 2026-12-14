@@ -51,7 +51,7 @@ label.check input { width: auto; }
 .flash { padding: .6rem .9rem; border-radius: 6px; margin-bottom: .5rem; border: 1px solid var(--line); }
 .flash.ok { border-left: 4px solid var(--ok); }
 .flash.error { border-left: 4px solid var(--danger); }
-/* an album's page: the messages float at the bottom, over the photos (album-strip.js closes them) */
+/* fixed-layout pages: the messages float at the bottom, over the photos (messages.js closes them) */
 body.fixed-layout > .flashes { position: fixed; z-index: 45; left: 50%; bottom: 1.25rem; transform: translateX(-50%);
                                width: min(36rem, calc(100% - 2rem)); margin: 0; padding: 0;
                                display: flex; flex-direction: column; gap: .5rem; }
@@ -161,7 +161,7 @@ progress { width: 100%; }
 .album-grid a:hover img { transform: scale(1.03); }
 .album-grid .muted { font-size: .85rem; }
 .album-tags a { margin-left: .4rem; }
-/* an album's page: everything stays in place, only the photos scroll (in .photo-scroll) */
+/* the Photos page and an album's page: everything stays in place, only the photos scroll (in .photo-scroll) */
 body.fixed-layout { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
 body.fixed-layout > * { flex: none; }
 body.fixed-layout > main { flex: 1; min-height: 0; max-width: none; width: 100%; padding: 0;
@@ -212,7 +212,13 @@ body.fixed-layout > main { flex: 1; min-height: 0; max-width: none; width: 100%;
                            display: flex; flex-direction: column; gap: .4rem; }
 .photo-menu .pm-head { margin: 0; color: var(--muted); font-size: .8rem; }
 .photo-menu .pm-list { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: .2rem; }
-.photo-menu .pm-list label { display: flex; gap: .4rem; align-items: center; cursor: pointer; }
+.photo-menu .pm-list label { display: flex; gap: .45rem; align-items: center; justify-content: flex-start;
+                             margin: 0; text-align: left; cursor: pointer; }
+.photo-menu .pm-list input { flex: none; width: auto; margin: 0; padding: 0; }
+.photo-menu .pm-cover[hidden] + .pm-keywords { border-top: 0; margin-top: 0; }
+.photo-menu .pm-delete { border-top: 1px solid var(--line); margin-top: .3rem; padding-top: .3rem; }
+.photo-menu .pm-item.danger { color: var(--danger); }
+.photo-menu .pm-item.danger:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .photo-menu input[type="text"] { width: 100%; box-sizing: border-box; }
 .album-menu { width: auto; min-width: 180px; }
 .grid li.dragging { opacity: .4; }
@@ -239,16 +245,13 @@ body.fixed-layout > main { flex: 1; min-height: 0; max-width: none; width: 100%;
 .album-keywords a { color: var(--muted); }
 .album-keywords a::before { content: "#"; }
 
-.album-bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .chip { padding: .3rem .75rem; border: 1px solid var(--line); border-radius: 999px; color: var(--fg);
         text-decoration: none; font-size: .9rem; }
 .chip small { color: var(--muted); margin-left: .2rem; }
 .chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 .chip.active small { color: #fff; opacity: .8; }
-.new-album { display: flex; gap: .4rem; margin-left: auto; }
-.new-album input { width: 13rem; padding: .3rem .6rem; }
-.new-album button { white-space: nowrap; }
 .album-edit { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: .25rem; }
+.album-edit.first-album { border-top: 0; margin-top: 0; }
 .album-edit label { margin: .6rem 0; }
 .button.secondary-link { background: transparent; color: var(--fg); border-color: var(--line);
                          padding: 0 .75rem; font-size: .85rem; }
@@ -258,7 +261,6 @@ label.pick { display: flex; gap: .3rem; align-items: center; margin: 0; }
 label.pick input { width: auto; margin: 0; }
 
 /* shared */
-.card .new-album { margin-left: 0; }
 .card-list { list-style: none; padding: 0; margin: 0; }
 .card-list .card { margin-bottom: 1.25rem; }
 .card-head { display: flex; gap: 1rem; align-items: flex-end; }

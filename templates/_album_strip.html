@@ -1,0 +1,28 @@
+{# Every album in one row, each with its cover and number of photos; the current one is
+   outlined, and the arrows scroll the row when it doesn't fit (album-strip.js). On an
+   album's page the albums link to their pages (admins: right-click for Manage album, and
+   drop photos on them); on the Manage page (manage=True) to their place there. #}
+{% macro album_strip(albums, current_id, manage=False) %}
+  <nav class="album-strip" aria-label="Albums">
+    <button type="button" class="strip-prev" aria-label="Scroll albums left" hidden>&#8249;</button>
+    <ul>
+      {% for a in albums %}
+        <li data-album-id="{{ a.id }}" {% if a.id == current_id %}class="current" aria-current="page"{% endif %}>
+          <a href="{{ url_for('admin', album=a.id) if manage else url_for('album_page', album_id=a.id) }}" title="{{ a.title }}"
+             {% if is_admin and not manage %}data-manage-url="{{ url_for('admin', album=a.id) }}"{% endif %}>
+            {# the photos on its page: admins also see the drafts #}
+            {% set n = (a.photo_count if is_admin else a.published_count) or 0 %}
+            <div class="cover">
+              {% if a.cover_filename %}
+                <img src="{{ url_for('image', kind='thumb', name=a.cover_filename, v=thumb_v) }}" alt="" loading="lazy">
+              {% endif %}
+              <small class="count" title="{{ n }} photo{{ '' if n == 1 else 's' }}">{{ n }}</small>
+            </div>
+            <span>{{ a.title }}</span>
+          </a>
+        </li>
+      {% endfor %}
+    </ul>
+    <button type="button" class="strip-next" aria-label="Scroll albums right" hidden>&#8250;</button>
+  </nav>
+{% endmacro %}

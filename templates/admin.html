@@ -3,22 +3,22 @@
 {% block content %}
   {% set here = url_for('admin', album=album.id) if album else url_for('admin') %}
   <section class="card" id="albums">
-    <div class="album-bar">
-      {% for a in albums %}
-        <a href="{{ url_for('admin', album=a.id) }}"
-           class="chip {{ 'active' if album and album.id == a.id }}">{{ a.title }} <small>{{ a.photo_count }}</small></a>
-      {% endfor %}
-      <form method="post" action="{{ url_for('create_album') }}" class="new-album">
+    {% if albums %}
+      {% from "_album_strip.html" import album_strip with context %}
+      {{ album_strip(albums, album.id if album else None, manage=True) }}
+    {% else %}
+      <form method="post" action="{{ url_for('create_album') }}" class="album-edit first-album">
         <input type="hidden" name="csrf" value="{{ csrf_token() }}">
         <input type="hidden" name="next" value="{{ here }}">
-        <input name="title" placeholder="New album name" maxlength="200" required>
-        <button>+ Create album</button>
+        <label>Album name <input name="title" maxlength="200" required></label>
+        <div class="actions"><button>Create album</button></div>
       </form>
-    </div>
+    {% endif %}
 
     {% if album %}
       <form method="post" action="{{ url_for('update_album', album_id=album.id) }}" class="album-edit">
         <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="next" value="{{ here }}">
         {% if album.folder == "" %}
           <label>Album name <input name="title" value="{{ album.title }}" readonly
                  title="This album holds the photos straight in the originals folder; its name can't be changed"></label>
@@ -28,7 +28,6 @@
         <label>Description <textarea name="description" rows="2" maxlength="2000">{{ album.description }}</textarea></label>
         <div class="actions">
           <button name="action" value="save">Save album</button>
-          <a class="button" href="{{ url_for('album_page', album_id=album.id) }}">View Album</a>
           {% if meural_connected %}
             {% if meural_view and meural_view.on_meural and meural_view.last_sync %}
               <button form="album-meural" name="action" value="sync" class="{{ 'synced' if meural_view.last_ok else 'secondary' }}" {{ 'disabled' if sync.running }}
@@ -53,6 +52,8 @@
                       title="{{ 'Publish this album\'s published photos to an album in Google Photos' if album.published_count else 'Publish a photo first: only published photos go to Google Photos' }}">Sync with Google Photos</button>
             {% endif %}
           {% endif %}
+          <button formaction="{{ url_for('create_album') }}"
+                  title="Create a new album with the name typed in Album name">Create album</button>
           {% if album.folder == "" %}
             <button class="danger" disabled title="This album holds the photos straight in the originals folder, so it can't be deleted">Delete album</button>
           {% elif album_synced %}
@@ -98,7 +99,7 @@
   {% if not album %}
   <section class="card">
     <h1>Create your first album</h1>
-    <p>Photos are managed per album: every photo is in exactly one album. Create an album above, then upload into it.</p>
+    <p>Photos are managed per album: every photo is in exactly one album. Type a name in Album name above and click <em>Create album</em>, then upload into it.</p>
   </section>
   {% else %}
   <section class="card">
@@ -116,17 +117,6 @@
       <button id="upload-btn">Upload</button>
     </form>
   </section>
-  {% if album_folder %}
-  <section class="card">
-    <h2>Album folder</h2>
-    <p class="muted">The photos of “{{ album.title }}” are
-      {%- if album.folder == "" %} straight in the folder <code>originals</code> (not in an album's folder)
-      {%- else %} in the folder <code>originals/{{ album.folder }}</code>{% endif %} of the photo storage folder
-      (<code>{{ album_folder }}</code>{{ " in the container" if photos_in_env }}).
-      After putting photos in that folder (or deleting them there), click <em>Resync with folders</em> in
-      <a href="{{ url_for('settings_storage') }}#folders">Settings → Storage &amp; Sync</a> to bring the albums up to date.</p>
-  </section>
-  {% endif %}
 
   <section>
     <h2>{{ album.title }}
@@ -191,4 +181,5 @@
   </section>
   {% endif %}
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='admin.js') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='admin.js') }}"></script>
+<script src="{{ url_for('static', filename='album-strip.js') }}"></script>{% endblock %}

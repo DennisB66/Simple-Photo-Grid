@@ -1,47 +1,16 @@
 {% extends "base.html" %}
 {% block title %}{% if album %}{{ album.title }} · {% elif view %}{{ view.title }} · {% endif %}{{ site_title }}{% endblock %}
-{% block body_attrs %}{% if album %} class="fixed-layout"{% endif %}{% endblock %}
+{# The Photos page and an album's page: everything stays in place (fixed-layout) except
+   the photos, which scroll in a box of their own (.photo-scroll). A view's page scrolls. #}
+{% block body_attrs %}{% if album or not view %} class="fixed-layout"{% endif %}{% endblock %}
 {% block content %}
   {% from "_sort.html" import sort_bar with context %}
-  {# On an album's page everything stays in place (fixed-layout) except the photos, which
-     scroll in a box of their own: .photo-scroll #}
-  {% if album %}<div class="album-top" id="album-top">{% endif %}
+  {% set fixed = album or not view %}
+  {% if fixed %}<div class="album-top" id="album-top">{% endif %}
   {% if album %}
     {% if all_albums %}
-      {# Every album in one row; the arrows scroll it when it doesn't fit (album-strip.js) #}
-      <nav class="album-strip" aria-label="Albums">
-        <button type="button" class="strip-prev" aria-label="Scroll albums left" hidden>&#8249;</button>
-        <ul>
-          {% for a in all_albums %}
-            <li data-album-id="{{ a.id }}" {% if a.id == album.id %}class="current" aria-current="page"{% endif %}>
-              <a href="{{ url_for('album_page', album_id=a.id) }}" title="{{ a.title }}"
-                 {% if is_admin %}data-manage-url="{{ url_for('admin', album=a.id) }}"{% endif %}>
-                {# the photos on its page: admins also see the drafts #}
-                {% set n = (a.photo_count if is_admin else a.published_count) or 0 %}
-                <div class="cover">
-                  {% if a.cover_filename %}
-                    <img src="{{ url_for('image', kind='thumb', name=a.cover_filename, v=thumb_v) }}" alt="" loading="lazy">
-                  {% endif %}
-                  <small class="count" title="{{ n }} photo{{ '' if n == 1 else 's' }}">{{ n }}</small>
-                </div>
-                <span>{{ a.title }}</span>
-              </a>
-            </li>
-          {% endfor %}
-        </ul>
-        <button type="button" class="strip-next" aria-label="Scroll albums right" hidden>&#8250;</button>
-        {% if is_admin %}
-          {# Dropping a photo on an album moves it there, on a keyword adds or removes it
-             (album-strip.js fills in the rest) #}
-          <form class="photo-drop" method="post" action="{{ url_for('update_photos') }}" hidden>
-            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-            <input type="hidden" name="action">
-            <input type="hidden" name="move_to">
-            <input type="hidden" name="keyword">
-            <input type="hidden" name="next" value="{{ request.full_path }}">
-          </form>
-        {% endif %}
-      </nav>
+      {% from "_album_strip.html" import album_strip with context %}
+      {{ album_strip(all_albums, album.id) }}
     {% endif %}
     {% if album.description %}
       <header class="page-head"><p class="description">{{ album.description }}</p></header>
@@ -63,21 +32,34 @@
         {% for k in keywords %}
           {% set on = keyword and keyword.lower() == k.lower() %}
           <a class="chip {{ 'active' if on }}" href="{{ page_url(keyword=None if on else k) }}"
-             {% if album and is_admin %}data-keyword="{{ k }}"{% endif %}
+             {% if fixed and is_admin %}data-keyword="{{ k }}"{% endif %}
              title="{{ 'Show all photos' if on else 'Show only photos with this keyword' }}">{{ k }}</a>
         {% endfor %}
       {% endif %}
     {% endcall %}
   {% endif %}
-  {% if album %}</div><div class="photo-scroll"><div class="photo-scroll-inner">{% endif %}
+  {% if fixed and is_admin %}
+    {# Dropping photos on an album (album page) moves them there, on a keyword adds or
+       removes it (photo-drag.js fills in the rest) #}
+    <form class="photo-drop" method="post" action="{{ url_for('update_photos') }}" hidden>
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="action">
+      <input type="hidden" name="move_to">
+      <input type="hidden" name="keyword">
+      <input type="hidden" name="next" value="{{ request.full_path }}">
+    </form>
+  {% endif %}
+  {% if fixed %}</div><div class="photo-scroll"><div class="photo-scroll-inner">{% endif %}
   {% for heading, group in groups %}
     {% if heading %}<h2 class="sort-group">{{ heading }}</h2>{% endif %}
     <ul class="grid">
       {% for p in group %}
         <li class="{{ '' if p.published else 'draft' }}"
-            {% if album and is_admin %}id="photo-{{ p.id }}" data-photo-id="{{ p.id }}" draggable="true"
+            {% if fixed and is_admin %}id="photo-{{ p.id }}" data-photo-id="{{ p.id }}" draggable="true"
             data-post-url="{{ url_for('update_photo', photo_id=p.id) }}" data-keywords="{{ p.keywords or '' }}"
-            title="Drag onto an album above to move it there, or onto a keyword to add or remove it. Ctrl-click or Shift-click to select several. Right-click for more."{% endif %}>
+            {% if album %}data-album-id="{{ album.id }}" data-cover="{{ 1 if album.cover_photo_id == p.id else 0 }}"{% endif %}
+            title="{{ 'Drag onto an album above to move it there, or onto a keyword to add or remove it. Ctrl-click or Shift-click to select several. Right-click for more.'
+                      if album else 'Drag onto a keyword above to add or remove it. Ctrl-click or Shift-click to select several. Right-click for more.' }}"{% endif %}>
           <a href="{{ url_for('photo_page', photo_id=p.id) }}"
              data-full="{{ url_for('image', kind='full', name=p.filename) }}"
              data-title="{{ p.title }}" data-caption="{{ p.caption }}">
@@ -98,15 +80,16 @@
       {% endif %}
     </div>
   {% endfor %}
-  {% if album %}</div></div>{% endif %}
+  {% if fixed %}</div></div>{% endif %}
 
-  {% if album and is_admin %}
-    {# A photo's right-click menu (photo-menu.js): album cover and keywords #}
-    <div class="photo-menu" id="photo-menu" data-cover-id="{{ album.cover_photo_id or '' }}" hidden>
+  {% if fixed and is_admin %}
+    {# A photo's right-click menu (photo-menu.js): the album's cover (album page only),
+       keywords, delete #}
+    <div class="photo-menu" id="photo-menu" hidden>
       <form method="post" class="pm-cover">
         <input type="hidden" name="csrf" value="{{ csrf_token() }}">
         <input type="hidden" name="action" value="cover">
-        <input type="hidden" name="album_id" value="{{ album.id }}">
+        <input type="hidden" name="album_id">
         <input type="hidden" name="next" value="{{ request.full_path }}">
         <button type="submit" class="pm-item">Set as album cover</button>
       </form>
@@ -123,6 +106,13 @@
         <input type="text" name="keywords" placeholder="New keyword" maxlength="50" autocomplete="off">
         <button type="submit" class="button">Save keywords</button>
       </form>
+      <form method="post" class="pm-delete"
+            onsubmit="return confirm('Delete this photo permanently? Its file is deleted from storage too. This can\'t be undone.')">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="delete">
+        <input type="hidden" name="next" value="{{ request.full_path }}">
+        <button type="submit" class="pm-item danger">Delete photo…</button>
+      </form>
     </div>
   {% endif %}
 
@@ -137,6 +127,8 @@
   </div>
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='lightbox.js') }}"></script>
+{% if album or not view %}<script src="{{ url_for('static', filename='messages.js') }}"></script>{% endif %}
 {% if album %}<script src="{{ url_for('static', filename='album-strip.js') }}"></script>{% endif %}
-{% if album and is_admin %}<script src="{{ url_for('static', filename='photo-menu.js') }}"></script>
-<script src="{{ url_for('static', filename='album-menu.js') }}"></script>{% endif %}{% endblock %}
+{% if (album or not view) and is_admin %}<script src="{{ url_for('static', filename='photo-drag.js') }}"></script>{% endif %}
+{% if (album or not view) and is_admin %}<script src="{{ url_for('static', filename='photo-menu.js') }}"></script>{% endif %}
+{% if album and is_admin %}<script src="{{ url_for('static', filename='album-menu.js') }}"></script>{% endif %}{% endblock %}

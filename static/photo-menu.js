@@ -1,12 +1,14 @@
-// Admin, on an album's page: right-click a photo for its menu — make it the album's
-// cover, or tick / untick its keywords (or type a new one) and save. Shift/Ctrl +
-// right-click keeps the browser's own menu, as elsewhere. Esc or a click outside closes it.
+// Admin, on the Photos page and an album's page: right-click a photo for its menu — make
+// it the album's cover (album page only), tick / untick its keywords (or type a new one)
+// and save, or delete it (after asking; its file goes too). Shift/Ctrl + right-click keeps the browser's own
+// menu, as elsewhere. Esc, a click outside or scrolling closes it.
 (() => {
   const menu = document.getElementById("photo-menu");
   if (!menu) return;
   const coverForm = menu.querySelector(".pm-cover");
   const coverButton = coverForm.querySelector("button");
   const kwForm = menu.querySelector(".pm-keywords");
+  const deleteForm = menu.querySelector(".pm-delete");
   const list = kwForm.querySelector(".pm-list");
   const newKeyword = kwForm.querySelector('input[type="text"]');
 
@@ -15,8 +17,11 @@
 
   function open(li, x, y) {
     close();
-    coverForm.action = kwForm.action = li.dataset.postUrl;
-    const isCover = li.dataset.photoId === menu.dataset.coverId;
+    coverForm.action = kwForm.action = deleteForm.action = li.dataset.postUrl;
+    // the album's cover: only on an album's page (its photos carry data-album-id)
+    const isCover = li.dataset.cover === "1";
+    coverForm.hidden = !li.dataset.albumId;
+    coverForm.elements.album_id.value = li.dataset.albumId || "";
     coverButton.disabled = isCover;
     coverButton.textContent = isCover ? "✓ This is the album cover" : "Set as album cover";
 
