@@ -30,6 +30,7 @@ h2 small, .muted { color: var(--muted); font-weight: normal; font-size: .85em; }
 .topbar nav { display: flex; gap: 1rem; align-items: center; }
 .topbar nav a { color: var(--fg); text-decoration: none; }
 form.inline { display: inline; margin: 0; }
+.topbar nav form.inline { display: flex; }  /* keeps the Log out button on the same line as the nav links */
 
 /* every button (and link styled as one) has the same height, its label centred on one line */
 button, .button { font: inherit; font-size: .85rem; line-height: 1; box-sizing: border-box; height: 2rem;
@@ -39,7 +40,7 @@ button, .button { font: inherit; font-size: .85rem; line-height: 1; box-sizing: 
 button.secondary { background: transparent; color: var(--fg); border-color: var(--line); }
 button.danger { background: transparent; color: var(--danger); border-color: var(--line); }
 button.synced { background: var(--ok); color: #fff; }  /* e.g. Resync after a sync that went well */
-button.link { background: none; border: 0; padding: 0; height: auto; color: var(--fg); }
+button.link { background: none; border: 0; padding: 0; height: auto; color: var(--fg); font-size: inherit; line-height: inherit; }
 button:disabled { opacity: .5; cursor: default; }
 input, textarea { font: inherit; width: 100%; padding: .5rem .6rem; border: 1px solid var(--line);
                   border-radius: 6px; background: var(--bg); color: var(--fg); }
@@ -153,6 +154,9 @@ progress { width: 100%; }
 .page-head .description { margin: 0 0 .3rem; white-space: pre-line; max-width: 70ch; }
 .crumb { margin: 0; font-size: .9rem; }
 .grid li.draft img { opacity: .5; }
+.grid li.draft a { position: relative; }
+/* top-right, clear of the selection tick in the top-left */
+.grid .draft-badge { left: auto; right: 4px; background: var(--muted); pointer-events: none; }
 .album-grid { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.5rem 1rem;
               grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
 .album-grid a { display: flex; flex-direction: column; gap: .15rem; color: var(--fg); text-decoration: none; }

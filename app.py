@@ -31,7 +31,7 @@ import meural
 import migrate
 import updater
 
-APP_VERSION = "0.9.1"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.9.1.1"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))

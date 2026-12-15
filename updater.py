@@ -1,6 +1,6 @@
 """Update Simple Photo Grid to a newer version from GitHub.
 
-Versions are git tags named vX.Y (or vX.Y.Z); any of them can be installed, also an
+Versions are git tags named vX.Y (or vX.Y.Z, vX.Y.Z.W); any of them can be installed, also an
 older one. A copy that is a git checkout is updated with git (fast-forward to a newer
 version, a detached checkout of an older one; refused with local changes). Any other
 copy, such as a Docker install on a NAS, downloads the version's files, backs up
@@ -29,7 +29,7 @@ RESTART_EXIT_CODE = 3  # start.ps1 restarts on this; Docker restarts on any exit
 KEEP = {"data", ".venv", ".git", "__pycache__"}  # never replaced by an update
 # Your own settings: kept when they exist, the new version's copy is saved next to them
 OWN_CONFIG = {"docker-compose.yml", ".env"}
-TAG_RE = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?$")
+TAG_RE = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?$")
 
 
 class UpdateError(Exception):
@@ -70,7 +70,7 @@ def _get(url, **kw):
 
 
 def versions(repo):
-    """All version tags on GitHub, newest first: [(tag, (x, y, z))]."""
+    """All version tags on GitHub, newest first: [(tag, (x, y, z, w))]."""
     tags = _get(f"{API}/repos/{repo}/tags", params={"per_page": 100}).json()
     found = [(t["name"], parse_version(t["name"])) for t in tags]
     return sorted([t for t in found if t[1]], key=lambda t: t[1], reverse=True)

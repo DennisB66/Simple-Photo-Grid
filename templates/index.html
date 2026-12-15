@@ -65,6 +65,7 @@
              data-title="{{ p.title }}" data-caption="{{ p.caption }}">
             <img src="{{ url_for('image', kind='thumb', name=p.filename, v=thumb_v) }}"
                  alt="{{ p.title or 'Photo' }}" loading="lazy">
+            {% if not p.published %}<span class="badge draft-badge">Draft</span>{% endif %}
           </a>
         </li>
       {% endfor %}
