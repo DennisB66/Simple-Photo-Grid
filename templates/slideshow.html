@@ -26,14 +26,50 @@
     {% if (local_on and frames) or ha_on %}
       {% if slideshow.running %}
         {% set showing = views|selectattr('id', 'equalto', slideshow.view_id)|first %}
-        <div class="slideshow-status" data-running="1">
+        <div class="slideshow-status" data-running="1" data-url="{{ url_for('slideshow_status') }}"
+             data-view="{{ slideshow.view_id }}" data-sent="{{ slideshow.sent_at or '' }}">
           <p><span class="badge-inline on">Running</span>
             <strong>{{ showing.title if showing else 'An album' }}</strong>, a new photo every
             {{ dict(intervals)[slideshow.interval] }}{{ ', shuffled' if slideshow.shuffle }}{{ ', drafts included' if slideshow.include_drafts }}.</p>
-          {% if slideshow.current %}<p class="muted">Now showing <strong>{{ slideshow.current.title or ('photo ' ~ slideshow.current.id) }}</strong>, sent {{ slideshow.sent_at[11:16] }} UTC.</p>{% endif %}
-          {% if slideshow.note %}<p class="muted">{{ slideshow.note }}</p>{% endif %}
-          {% if slideshow.error %}<p class="flash error">{{ slideshow.error }}</p>{% endif %}
+          {% set cur = slideshow.current or {} %}
+          <div class="now-showing" {{ 'hidden' if not cur }}>
+            <a href="{{ url_for('photo_page', photo_id=cur.id) if cur else '#' }}" class="now-thumb" {{ 'hidden' if not cur.filename }}>
+              <img src="{{ url_for('image', kind='thumb', name=cur.filename, v=thumb_v) if cur.filename else '' }}" alt="Photo on show"></a>
+            <p class="muted">Now showing <strong class="now-title">{{ cur.title or ('photo ' ~ cur.id) }}</strong>,
+              sent <span class="now-time">{{ (slideshow.sent_at or '')[11:16] }}</span> UTC.</p>
+          </div>
+          <p class="muted now-note" {{ 'hidden' if not slideshow.note }}>{{ slideshow.note or '' }}</p>
+          <p class="flash error now-error" {{ 'hidden' if not slideshow.error }}>{{ slideshow.error or '' }}</p>
         </div>
+        <script>
+        (function () {
+          // follow the slideshow: a new thumbnail each time a photo is sent
+          const box = document.currentScript.previousElementSibling;
+          const $ = s => box.querySelector(s);
+          let sent = box.dataset.sent;
+          async function poll() {
+            try {
+              const s = await (await fetch(box.dataset.url, {cache: 'no-store'})).json();
+              if (!s.running || String(s.view_id) !== box.dataset.view) { location.reload(); return; }
+              if (s.photo && s.sent_at !== sent) {
+                sent = s.sent_at;
+                const img = new Image();  // swap once loaded, so it doesn't flash empty
+                img.onload = () => { $('.now-thumb img').src = img.src; };
+                img.src = s.photo.thumb;
+                $('.now-thumb').href = s.photo.url;
+                $('.now-thumb').hidden = false;
+                $('.now-title').textContent = s.photo.title;
+                $('.now-time').textContent = s.sent_at.slice(11, 16);
+                $('.now-showing').hidden = false;
+              }
+              $('.now-note').textContent = s.note || ''; $('.now-note').hidden = !s.note;
+              $('.now-error').textContent = s.error || ''; $('.now-error').hidden = !s.error;
+            } catch (e) { /* keep trying */ }
+            setTimeout(poll, 3000);
+          }
+          setTimeout(poll, 3000);
+        })();
+        </script>
       {% endif %}
       {% if views or slideshow.running %}
         {# one form: the toggle starts the slideshow with these settings, or stops it #}

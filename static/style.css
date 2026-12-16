@@ -319,6 +319,10 @@ table.storage td { padding: .3rem 0; word-break: break-all; }
 .slideshow-form select { font: inherit; font-size: .9rem; padding: .25rem .4rem; border: 1px solid var(--line);
                          border-radius: 6px; background: var(--bg); color: var(--fg); }
 .slideshow-status p { margin: .4rem 0; }
+.now-showing { display: flex; align-items: center; gap: .75rem; margin: .4rem 0; }
+.now-showing[hidden], .now-thumb[hidden] { display: none; }
+.now-thumb { flex: none; line-height: 0; }
+.now-thumb img { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
 .settings-save { max-width: 640px; margin: -1rem 0 2rem; }
 .enter-saves { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
 .card .settings-save { margin: 1.5rem 0 0; padding-top: 1rem; border-top: 1px solid var(--line); max-width: none; }

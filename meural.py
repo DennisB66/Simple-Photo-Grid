@@ -896,7 +896,8 @@ class LocalSlideshow:
                                   "caption": photo["caption"], "album": photo["album"],
                                   "view": self._view_title(config), "shown_at": _now()}
                 if shown or to_ha:
-                    state.update(current={"id": photo["id"], "title": photo["title"]}, sent_at=_now())
+                    state.update(current={"id": photo["id"], "title": photo["title"],
+                                          "filename": photo["filename"]}, sent_at=_now())
                 state["note"] = (f"Asleep, so skipped: {', '.join(asleep)}." if asleep else None)
                 state["error"] = " ".join(errors) or None
             except (MeuralError, OSError) as e:

@@ -31,7 +31,7 @@ import meural
 import migrate
 import updater
 
-APP_VERSION = "0.9.1.1"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.9.2"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -2586,6 +2586,22 @@ def meural_local_slideshow():
     else:
         abort(400)
     return back
+
+
+@app.route("/admin/slideshow/status")
+@login_required
+def slideshow_status():
+    """The slideshow's photo on show, for the Views page to keep its thumbnail current."""
+    st = CANVAS_SLIDESHOW.state
+    cur = st.get("current") or {}
+    photo = None
+    if cur.get("filename"):
+        photo = {"id": cur["id"], "title": cur.get("title") or f"photo {cur['id']}",
+                 "thumb": url_for("image", kind="thumb", name=cur["filename"],
+                                  v=get_setting("thumb_version") or None),
+                 "url": url_for("photo_page", photo_id=cur["id"])}
+    return jsonify(running=st["running"], view_id=st.get("view_id"), photo=photo,
+                   sent_at=st.get("sent_at"), note=st.get("note"), error=st.get("error"))
 
 
 @app.route("/admin/meural/status")
