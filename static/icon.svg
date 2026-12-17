@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Simple Photo Grid: four photos in a grid, one with a mountain and sun -->
+  <defs><clipPath id="tile"><rect x="12" y="12" width="18" height="18" rx="3.5"/></clipPath></defs>
+  <rect width="64" height="64" rx="14" fill="#2f6fde"/>
+  <g fill="#fff">
+    <rect x="12" y="12" width="18" height="18" rx="3.5"/>
+    <rect x="34" y="12" width="18" height="18" rx="3.5"/>
+    <rect x="12" y="34" width="18" height="18" rx="3.5"/>
+    <rect x="34" y="34" width="18" height="18" rx="3.5"/>
+  </g>
+  <g fill="#2f6fde" clip-path="url(#tile)">
+    <circle cx="25" cy="17.5" r="2.5"/>
+    <polygon points="12,32 12,30 18.5,21 23,26.5 26,23.5 31,29 31,32"/>
+  </g>
+</svg>

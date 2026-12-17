@@ -31,7 +31,7 @@ import meural
 import migrate
 import updater
 
-APP_VERSION = "0.9.2"  # bump together with the vX.Y tag on GitHub
+APP_VERSION = "0.9.3"  # bump together with the vX.Y tag on GitHub
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PHOTO_GRID_DATA", BASE_DIR / "data"))
@@ -1891,8 +1891,11 @@ def settings_storage():
             if migrate.STORAGE_MOVE["running"]:
                 flash("Photos are being moved. Try again when that's done.", "error")
                 return redirect(url_for("settings_storage"))
-            r = sync_all_folders(get_db(), request.form.get("publish") == "1",
-                                 delete_folders=request.form.get("delete_folders") == "1")
+            publish = request.form.get("publish") == "1"
+            delete_folders = request.form.get("delete_folders") == "1"
+            set_setting("folders_sync_publish", "1" if publish else "0")
+            set_setting("folders_sync_delete_folders", "1" if delete_folders else "0")
+            r = sync_all_folders(get_db(), publish, delete_folders=delete_folders)
             if r["aborted"]:
                 flash(r["errors"][0], "error")
                 return redirect(url_for("settings_storage"))
@@ -1946,7 +1949,9 @@ def settings_storage():
         originals=folder_usage(ORIGINALS_DIR), thumbs=folder_usage(THUMBS_DIR),
         free=free, photo_count=photo_count, missing=missing,
         left_behind=len(photos_left_behind()), move=migrate.STORAGE_MOVE,
-        generated=len(migrate.photos_with_generated_names(db)), new_folders=new_album_folders(db))
+        generated=len(migrate.photos_with_generated_names(db)), new_folders=new_album_folders(db),
+        sync_publish=get_setting("folders_sync_publish") == "1",
+        sync_delete_folders=get_setting("folders_sync_delete_folders") == "1")
 
 
 @app.template_filter("filesize")
@@ -2329,9 +2334,8 @@ def create_view():
     if not title:
         flash("Give the view a name.", "error")
         return redirect(url_for("meural_slideshow") + "#new-view")
-    devices = ",".join(d for d in request.form.getlist("devices") if d.isalnum())
-    cur = db.execute("INSERT INTO publish_views (title, created_at, devices) VALUES (?, ?, ?)",
-                     (title, now(), devices))
+    cur = db.execute("INSERT INTO publish_views (title, created_at, devices) VALUES (?, ?, '')",
+                     (title, now()))
     set_view_albums(db, cur.lastrowid, albums)
     db.commit()
     flash(f"View “{title}” created.", "ok")
@@ -2347,9 +2351,19 @@ def meural_view(view_id):
         abort(404)
     action = request.form.get("action")
     back = url_for("meural_slideshow") + f"#view-{view_id}"
+    send_to = None
+    if action and action.startswith("send:"):
+        # "Send to <Canvas>": save the view and sync it to Meural as a playlist on that frame
+        send_to = action[5:]
+        if not send_to.isalnum():
+            abort(400)
+        action = "sync"
     if action in ("save", "sync"):
         title = request.form.get("title", "").strip()[:200] or view["title"]
-        devices = ",".join(d for d in request.form.getlist("devices") if d.isalnum())
+        devices = [d for d in (view["devices"] or "").split(",") if d]
+        if send_to and send_to not in devices:
+            devices.append(send_to)
+        devices = ",".join(devices)
         drafts = int(request.form.get("include_drafts") == "1")
         db.execute("UPDATE publish_views SET title = ?, devices = ?, include_drafts = ? "
                    "WHERE id = ?", (title, devices, drafts, view_id))
@@ -2367,6 +2381,13 @@ def meural_view(view_id):
                 flash("A sync is already running. Try again when it's done.", "error")
         else:
             flash(f"View “{title}” saved.", "ok")
+    elif action == "rename":
+        title = request.form.get("title", "").strip()[:200]
+        if title and title != view["title"]:
+            db.execute("UPDATE publish_views SET title = ? WHERE id = ?", (title, view_id))
+            db.commit()
+            flash(f"View “{view['title']}” renamed to “{title}”."
+                  + (" Its Meural playlist follows at the next sync." if view["on_meural"] else ""), "ok")
     elif action == "delete":
         if MEURAL_SYNC.state["running"]:
             flash("A sync is running. Try again when it's done.", "error")
@@ -2527,6 +2548,8 @@ def meural_slideshow():
     sort = chosen_sort("name")
     return render_template("slideshow.html", frames=canvas_frames(get_db()),
                            slideshow=CANVAS_SLIDESHOW.state, intervals=SLIDESHOW_INTERVALS,
+                           slideshow_last={"shuffle": get_setting("slideshow_shuffle") == "1",
+                                           "include_drafts": get_setting("slideshow_include_drafts") == "1"},
                            sort=sort, view_groups=sort_groups(
                                context["views"], sort, lambda v: v["title"],
                                lambda v: v["created_at"], lambda v: v["keywords"]),
@@ -2578,9 +2601,12 @@ def meural_local_slideshow():
         if not slideshow_frames() and not ha_enabled():
             flash("Add your Canvas first, or switch on Home Assistant in Settings.", "error")
             return back
+        shuffle = request.form.get("shuffle") == "1"
+        include_drafts = request.form.get("include_drafts") == "1"
+        set_setting("slideshow_shuffle", "1" if shuffle else "0")
+        set_setting("slideshow_include_drafts", "1" if include_drafts else "0")
         CANVAS_SLIDESHOW.start({"view_id": view_id, "interval": interval,
-                                "shuffle": request.form.get("shuffle") == "1",
-                                "include_drafts": request.form.get("include_drafts") == "1"})
+                                "shuffle": shuffle, "include_drafts": include_drafts})
         time.sleep(1)
         flash("Slideshow started.", "ok")
     else:

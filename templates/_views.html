@@ -7,16 +7,6 @@
     {% endfor %}
   </div>
 {% endmacro %}
-{% macro device_picks(chosen, preset) %}
-  {% if devices %}
-    <div class="album-picks small">
-      <span class="muted">Send to:</span>
-      {% for d in devices %}
-        <label class="check"><input type="checkbox" name="devices" value="{{ d.id }}" {{ 'checked' if d.id|string in chosen or (preset and devices|length == 1) }}> {{ device_name(d) }}</label>
-      {% endfor %}
-    </div>
-  {% endif %}
-{% endmacro %}
 <section class="card" id="views">
     <h1>Views <small class="muted">· sets of albums{{ ', for the slideshow and Meural playlists' if slideshow_on and cloud_on
       else ' for the slideshow' if slideshow_on else ', synced as Meural playlists' }}</small></h1>
@@ -51,7 +41,9 @@
             <input type="hidden" name="csrf" value="{{ csrf_token() }}">
             <div class="card-head">
               <div>
-                <input name="title" value="{{ v.title }}" aria-label="View name" class="view-title" maxlength="200" required><br>
+                <div class="rename-view">
+                  <label>Name <input name="title" value="{{ v.title }}" maxlength="200" required></label>
+                </div>
                 <small class="muted">{{ v.album_ids|length }} album{{ '' if v.album_ids|length == 1 else 's' }} ·
                   {{ published }} published photo{{ '' if published == 1 else 's' }}{% if total > published %} · {{ total - published }} draft{{ '' if total - published == 1 else 's' }}{% endif %}</small>
               </div>
@@ -61,13 +53,19 @@
             </div>
             {% if v.last_result %}<p class="muted">{{ v.last_result }}</p>{% endif %}
             {{ album_picks(v.album_ids) }}
-            {{ device_picks(chosen, false) }}
             <label class="check small"><input type="checkbox" name="include_drafts" value="1" {{ 'checked' if v.include_drafts }}> Include drafts</label>
             <div class="actions">
               <button name="action" value="save">Save view</button>
               <a class="button" href="{{ url_for('view_page', view_id=v.id) }}">View photos</a>
+              {% if cloud_on and devices %}
+                {% for d in devices %}
+                  <button name="action" value="send:{{ d.id }}" {{ 'disabled' if sync.running or not connected }}
+                          title="Save this view and sync its playlist on {{ device_name(d) }}: new photos in the view are added, photos no longer in the view are removed from Meural">Sync with Meural{{ ' (' ~ device_name(d) ~ ')' if devices|length > 1 }}</button>
+                {% endfor %}
+              {% endif %}
+              <button name="action" value="rename">Rename view</button>
               <button name="action" value="delete" class="danger" {{ 'disabled' if sync.running }}
-                      onclick="return confirm('Delete this view? Its Meural playlist is deleted, along with the photos no other view uses, and a slideshow of it stops. The albums and photos themselves stay.')">Delete view</button>
+                      onclick="return confirm({{ ('Delete this view?' ~ (' Its Meural playlist is deleted too, along with the photos no other view uses.' if v.gallery_id else '') ~ ' A slideshow of it stops. The albums and photos themselves stay.')|tojson|forceescape }})">Delete view</button>
             </div>
           </form>
         </li>
@@ -88,7 +86,6 @@
           <input type="hidden" name="csrf" value="{{ csrf_token() }}">
           <label>Name <input name="title" maxlength="200" required placeholder="e.g. Holidays"></label>
           {{ album_picks([]) }}
-          {{ device_picks([], true) }}
           <div class="actions"><button>Create view</button></div>
         </form>
       {% else %}

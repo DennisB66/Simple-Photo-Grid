@@ -35,9 +35,6 @@
               <button form="album-meural" name="action" value="unsync" class="danger" {{ 'disabled' if sync.running }}
                       onclick="return confirm('Stop syncing this album to Meural? Its playlist is deleted from the Canvas, along with the photos no other view uses. The album and its photos stay here.')"
                       title="Delete the album's playlist from your Meural Canvas">Unsync from Meural</button>
-            {% else %}
-              <button form="album-meural" name="action" value="sync" {{ 'disabled' if sync.running or not album.photo_count }}
-                      title="Upload this album to your Meural Canvas as a playlist">Sync with Meural</button>
             {% endif %}
           {% endif %}
           {% if google_connected %}

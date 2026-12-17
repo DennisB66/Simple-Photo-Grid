@@ -343,7 +343,8 @@ button.toggle .knob::after { content: ""; position: absolute; top: .15rem; left:
                              border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.3); transition: transform .15s; }
 button.toggle[aria-pressed="true"] .knob { background: var(--ok); }
 button.toggle[aria-pressed="true"] .knob::after { transform: translateX(.9rem); }
-.meural-album input.view-title { font-weight: 600; max-width: 26rem; padding: .3rem .5rem; margin-bottom: .2rem; }
+.meural-album .rename-view { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .5rem; margin-bottom: .3rem; }
+.meural-album .rename-view label { flex: 1 1 18rem; max-width: 26rem; margin: 0; }
 /* Views: one card like the slideshow; each view and "New view" separated by a line */
 .view-list { list-style: none; padding: 0; margin: 0; }
 .view-list > li, #new-view { border-top: 1px solid var(--line); padding: 1rem 0; }

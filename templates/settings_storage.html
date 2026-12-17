@@ -59,8 +59,8 @@
       <form method="post" action="{{ url_for('settings_storage') }}"
             onsubmit="return confirm({{ ('Sync all albums with their folders? New photos in the folders are added, and photos whose file is no longer there are removed from their album for good. Photos straight in originals that are already in an album folder replace the one there. Albums left without photos are deleted.' ~ (' New folders become new albums.' if new_folders else ''))|tojson|forceescape }})">
         <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-        <label class="check"><input type="checkbox" name="publish" value="1"> Publish photos that are added</label>
-        <label class="check"><input type="checkbox" name="delete_folders" value="1"> Delete empty folders
+        <label class="check"><input type="checkbox" name="publish" value="1"{% if sync_publish %} checked{% endif %}> Publish photos that are added</label>
+        <label class="check"><input type="checkbox" name="delete_folders" value="1"{% if sync_delete_folders %} checked{% endif %}> Delete empty folders
           <small class="muted">(of deleted albums, and folders without an album)</small></label>
         <div class="actions"><button name="action" value="folders_sync">Resync with folders</button></div>
       </form>
